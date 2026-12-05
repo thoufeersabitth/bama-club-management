@@ -4,6 +4,14 @@ import { fetchStudents, getStoredStudents, saveStoredStudents, updateStudent, ge
 import { ACADEMY_INFO, SHIFT_OPTIONS, getDynamicShiftOptions, INITIAL_BRANCHES } from '../../services/initialData';
 import { useAuth } from '../../context/AuthContext';
 import { matchStudentSearch } from '../../utils/studentValidation';
+import {
+  buildCadetFeeSummary,
+  DEFAULT_FEE_DUE_DAY,
+  formatOrdinalDay,
+  getEffectiveDueDayForMonth,
+  isBillingPeriodDue,
+  matchesPaidMonthLabel
+} from '../../utils/feeLedger';
 import CadetFeeReceiptPrint from '../../components/fees/CadetFeeReceiptPrint';
 import { BamaPrintPortal, triggerBamaPrint } from '../../utils/bamaPrint';
 
@@ -76,8 +84,11 @@ export default function FeeManagement() {
 
 
   const getPendingDuesAmount = (f) => {
-    const totalFee = parseFloat(f.amount ?? f.student_detail?.feeAmount ?? f.student_detail?.fee_amount ?? 500);
-    const paid = parseFloat(f.paid_amount ?? f.paidAmount ?? f.student_detail?.initialPaidAmount ?? 0);
+    if (f && f.pending_amount !== undefined && f.pending_amount !== null && !isNaN(parseFloat(f.pending_amount))) {
+      return Math.max(0, parseFloat(f.pending_amount));
+    }
+    const totalFee = parseFloat(f?.amount ?? f?.student_detail?.feeAmount ?? f?.student_detail?.fee_amount ?? 500);
+    const paid = parseFloat(f?.paid_amount ?? f?.paidAmount ?? f?.student_detail?.initialPaidAmount ?? 0);
     return Math.max(0, totalFee - paid);
   };
 
@@ -90,6 +101,7 @@ export default function FeeManagement() {
   };
 
   const getFeeRecordStatus = (f) => {
+    if (f?.status === 'Upcoming') return 'Upcoming';
     const pendingVal = getPendingDuesAmount(f);
     const paid = parseFloat(f.paid_amount ?? f.paidAmount ?? f.student_detail?.initialPaidAmount ?? 0);
     if (pendingVal === 0) return 'Paid';
@@ -97,118 +109,47 @@ export default function FeeManagement() {
     return 'Pending';
   };
 
-  // Helper to extract ONLY months that are actually pending for this cadet
+  // Helper to extract ONLY months that are actually due (after configured month-end due day) or next upcoming
   const getCadetPendingMonths = (f) => {
     if (!f) return [];
     const std = f.student_detail || {};
-    const paidMonthsList = Array.isArray(std.paid_months) 
-      ? std.paid_months 
-      : (Array.isArray(std.paidMonths) ? std.paidMonths : []);
-    
-    const feeAmt = parseFloat(f.amount || std.fee_amount || std.feeAmount || 500);
-    const initialPaid = parseFloat(std.initial_paid_amount ?? std.initialPaidAmount ?? 0);
-    const isAugustCovered = initialPaid >= feeAmt || String(std.fee_status || std.feeStatus).toLowerCase() === 'paid';
+    const globalSettings = getGlobalFeeSettings();
+    const summary = buildCadetFeeSummary(std, globalSettings);
 
-    const joinDateStr = std.joiningDate || std.joining_date || std.created_at || '2026-08-01';
-    let joinMonthIdx = 7; // Default August (0-indexed: 7 is August)
-    try {
-      const d = new Date(joinDateStr);
-      if (!isNaN(d.getTime())) {
-        joinMonthIdx = d.getMonth();
-      }
-    } catch (e) {}
-
-    const allMonths = [
-      'January', 'February', 'March', 'April', 'May', 'June',
-      'July', 'August', 'September', 'October', 'November', 'December'
-    ];
-
-    const relevantMonths = allMonths.slice(joinMonthIdx);
-
-    const pendingMonths = relevantMonths.filter(m => {
-      const mLow = m.toLowerCase();
-      const isPaid = paidMonthsList.some(pm => String(pm).toLowerCase().includes(mLow));
-      if (isPaid) return false;
-
-      // August covered by initial enrollment fee payment
-      if (mLow === 'august' && isAugustCovered) return false;
-
-      // School batch covers Aug, Sep, Oct if initial paid
-      const isQuarterly = f.is_quarterly || String(std.fee_frequency || std.feeFrequency).toUpperCase() === 'QUARTERLY';
-      if (isQuarterly && initialPaid >= feeAmt && ['august', 'september', 'october'].includes(mLow)) {
-        return false;
-      }
-
-      return true;
-    });
-
-    if (pendingMonths.length === 0) {
-      const nextUnpaid = allMonths.filter(m => !paidMonthsList.some(pm => String(pm).toLowerCase().includes(m.toLowerCase())));
-      return nextUnpaid.length > 0 ? [nextUnpaid[0]] : ['September', 'October'];
+    if (summary.duePeriods && summary.duePeriods.length > 0) {
+      return summary.duePeriods.map(p => p.label);
     }
 
-    return pendingMonths;
+    // All active/due months are cleared; offer upcoming month for optional advance payment
+    if (summary.nextDuePeriod?.label) {
+      return [summary.nextDuePeriod.label];
+    }
+
+    const firstUnpaid = (summary.periods || []).find(p => p.status === 'UPCOMING');
+    if (firstUnpaid?.label) return [firstUnpaid.label];
+
+    const now = new Date();
+    const mName = now.toLocaleDateString('en-US', { month: 'long' });
+    return [`${mName} ${now.getFullYear()}`];
   };
 
   // Helper to extract 3-Month Terms for School Batch Cadets
   const getCadetPendingTerms = (f) => {
     if (!f) return [];
     const std = f.student_detail || {};
-    const paidMonthsList = Array.isArray(std.paid_months) 
-      ? std.paid_months 
-      : (Array.isArray(std.paidMonths) ? std.paidMonths : []);
-    
-    const feeAmt = parseFloat(f.amount || std.fee_amount || std.feeAmount || 500);
-    const initialPaid = parseFloat(std.initial_paid_amount ?? std.initialPaidAmount ?? 0);
-
-    const joinDateStr = std.joiningDate || std.joining_date || std.created_at || '2026-08-01';
-    let joinMonthIdx = 7; // Default August
-    let startYear = 2026;
-    try {
-      const d = new Date(joinDateStr);
-      if (!isNaN(d.getTime())) {
-        joinMonthIdx = d.getMonth();
-        startYear = d.getFullYear();
-      }
-    } catch (e) {}
-
-    const MONTH_NAMES = [
-      'January', 'February', 'March', 'April', 'May', 'June',
-      'July', 'August', 'September', 'October', 'November', 'December'
-    ];
-
-    const terms = [];
-    for (let t = 0; t < 4; t++) {
-      const termMonths = [];
-      const termStartGlobalIdx = joinMonthIdx + (t * 3);
-      for (let i = 0; i < 3; i++) {
-        const globalIdx = termStartGlobalIdx + i;
-        const mIdx = globalIdx % 12;
-        const yr = startYear + Math.floor(globalIdx / 12);
-        termMonths.push(`${MONTH_NAMES[mIdx]} ${yr}`);
-      }
-      const startM = termMonths[0].split(' ')[0];
-      const endM = termMonths[2].split(' ')[0];
-      const yr1 = termMonths[0].split(' ')[1];
-      const yr2 = termMonths[2].split(' ')[1];
-      const yrLabel = yr1 === yr2 ? yr1 : `${yr1}–${yr2}`;
-
-      const allInList = termMonths.every(m => paidMonthsList.includes(m));
-      const isInitialCovered = (t === 0 && (initialPaid >= feeAmt || String(std.fee_status || std.feeStatus).toLowerCase() === 'paid'));
-      const isPaid = allInList || isInitialCovered;
-
-      terms.push({
-        termIndex: t,
-        title: `Term ${t + 1}`,
-        period: `${startM} – ${endM} ${yrLabel}`,
-        label: `Term ${t + 1} (${startM} – ${endM} ${yrLabel})`,
-        months: termMonths,
-        rate: feeAmt,
-        isPaid
-      });
-    }
-
-    return terms;
+    const globalSettings = getGlobalFeeSettings();
+    const summary = buildCadetFeeSummary({ ...std, fee_frequency: 'QUARTERLY' }, globalSettings);
+    return (summary.periods || []).map((t, idx) => ({
+      termIndex: idx,
+      title: t.label,
+      period: t.period,
+      label: `${t.label} (${t.period})`,
+      months: t.months,
+      rate: t.rate,
+      isPaid: t.status === 'PAID',
+      isDue: t.status === 'DUE' || t.status === 'PARTIAL',
+      dueDateLabel: t.dueDateLabel
+    }));
   };
 
   // Accurately resolve which month's receipt or reminder is being handled
@@ -254,30 +195,47 @@ export default function FeeManagement() {
 
           const paidMonthsList = Array.isArray(s.paid_months) ? s.paid_months : (Array.isArray(s.paidMonths) ? s.paidMonths : []);
           const initialPaid = parseInt(s.initialPaidAmount ?? s.initial_paid_amount ?? 0);
+          const feeDueDayVal = parseInt(globalSettings.feeDueDay) || DEFAULT_FEE_DUE_DAY;
+          const summary = buildCadetFeeSummary(s, globalSettings);
 
-          let paidAmt = initialPaid;
-          let pendingAmt = Math.max(0, feeAmt - initialPaid);
-          let calculatedStatus = s.fee_status || s.feeStatus || (pendingAmt === 0 ? 'Paid' : initialPaid > 0 ? 'Partial' : 'Pending');
+          let paidAmt = summary.tuitionPaidTotal;
+          let pendingAmt = summary.tuitionPendingTotal;
+          let calculatedStatus = pendingAmt === 0 ? 'Paid' : (paidAmt > 0 ? 'Partial' : 'Pending');
+          let isUpcomingCycle = pendingAmt === 0 && Boolean(summary.nextDuePeriod?.isCurrentMonthCycle);
+          let dueDateHint = summary.nextDuePeriod?.dueDateLabel || '';
 
           if (selectedMonth !== 'All') {
-            const targetMonthLow = selectedMonth.toLowerCase();
-            const isMonthInPaidList = paidMonthsList.some(m => m.toLowerCase().includes(targetMonthLow));
-            const isAugustCovered = (targetMonthLow === 'august' && (initialPaid >= feeAmt || String(s.fee_status).toLowerCase() === 'paid'));
-            const isQuarterCovered = isQuarterly && (isMonthInPaidList || (initialPaid >= feeAmt && ['august', 'september', 'october'].includes(targetMonthLow)));
+            const MONTH_INDEX_LIST = [
+              'January', 'February', 'March', 'April', 'May', 'June',
+              'July', 'August', 'September', 'October', 'November', 'December'
+            ];
+            const nowRef = new Date();
+            const targetYear = nowRef.getFullYear();
+            const targetMIdx = MONTH_INDEX_LIST.findIndex(m => m.toLowerCase() === selectedMonth.toLowerCase());
+            const isMonthInPaidList = matchesPaidMonthLabel(paidMonthsList, selectedMonth, targetYear);
+            const isQuarterCovered = isQuarterly && (isMonthInPaidList || summary.paidPeriods.some(p =>
+              Array.isArray(p.months) && p.months.some(pm => pm.toLowerCase().includes(selectedMonth.toLowerCase()))
+            ));
+            const isPeriodDueNow = targetMIdx >= 0 ? isBillingPeriodDue(targetYear, targetMIdx, nowRef, feeDueDayVal) : true;
 
-            const isCovered = isMonthInPaidList || isAugustCovered || isQuarterCovered;
+            const isCovered = isMonthInPaidList || isQuarterCovered;
             if (isCovered) {
               paidAmt = feeAmt;
               pendingAmt = 0;
               calculatedStatus = 'Paid';
-            } else if (targetMonthLow === 'august') {
-              paidAmt = initialPaid;
-              pendingAmt = Math.max(0, feeAmt - initialPaid);
-              calculatedStatus = pendingAmt === 0 ? 'Paid' : (paidAmt > 0 ? 'Partial' : 'Pending');
+              isUpcomingCycle = false;
+            } else if (!isPeriodDueNow) {
+              paidAmt = 0;
+              pendingAmt = 0;
+              calculatedStatus = 'Upcoming';
+              isUpcomingCycle = true;
+              const effDay = getEffectiveDueDayForMonth(targetYear, targetMIdx >= 0 ? targetMIdx : nowRef.getMonth(), feeDueDayVal);
+              dueDateHint = `${effDay} ${selectedMonth.slice(0, 3)} ${targetYear}`;
             } else {
               paidAmt = 0;
               pendingAmt = feeAmt;
               calculatedStatus = 'Pending';
+              isUpcomingCycle = false;
             }
           }
 
@@ -300,10 +258,12 @@ export default function FeeManagement() {
             billing_plan: isQuarterly ? 'QUARTERLY' : 'MONTHLY',
             is_quarterly: isQuarterly,
             month: selectedMonth === 'All' ? 'Current Cycle' : selectedMonth,
-            year: 2026,
+            year: new Date().getFullYear(),
             amount: feeAmt,
             paid_amount: paidAmt,
             pending_amount: pendingAmt,
+            is_upcoming_cycle: isUpcomingCycle,
+            due_date_hint: dueDateHint,
             admission_pending: admPending,
             status: calculatedStatus,
             receipt_no: `REC-${s.admissionNo || s.admission_no || 'BAMA-2026'}`
@@ -1094,11 +1054,17 @@ export default function FeeManagement() {
                       className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider font-mono flex items-center gap-1 shadow-xs ${
                         status === 'Paid'
                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-rose-50 text-rose-700 border border-rose-200 animate-pulse'
+                          : status === 'Upcoming'
+                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                            : 'bg-rose-50 text-rose-700 border border-rose-200 animate-pulse'
                       }`}
                     >
-                      <span className={`w-1.5 h-1.5 rounded-full ${status === 'Paid' ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-                      {status === 'Paid' ? 'PAID' : `DUE ₹${pendingAmt}`}
+                      <span className={`w-1.5 h-1.5 rounded-full ${status === 'Paid' ? 'bg-emerald-500' : status === 'Upcoming' ? 'bg-amber-500' : 'bg-rose-500'}`} />
+                      {status === 'Paid'
+                        ? (fee.due_date_hint ? `PAID • Next ${fee.due_date_hint.split(' ').slice(0, 2).join(' ')}` : 'PAID')
+                        : status === 'Upcoming'
+                          ? `DUE ${fee.due_date_hint || '28th'}`
+                          : `DUE ₹${pendingAmt}`}
                     </span>
 
                     {admPendingAmt > 0 && (
@@ -1188,14 +1154,14 @@ export default function FeeManagement() {
                         if (nextTerm) setPaymentMonth(nextTerm.label);
                       } else {
                         const pMonths = getCadetPendingMonths(fee);
-                        if (pMonths.length > 0) setPaymentMonth(`${pMonths[0]} 2026`);
+                        if (pMonths.length > 0) setPaymentMonth(pMonths[0]);
                       }
                       if (admPendingAmt > 0 && pendingAmt === 0) {
                         setPaymentType('ADMISSION');
                         setPaymentAmount(String(admPendingAmt));
                       } else {
                         setPaymentType('MONTHLY');
-                        setPaymentAmount(pendingAmt > 0 ? String(pendingAmt) : '500');
+                        setPaymentAmount(pendingAmt > 0 ? String(pendingAmt) : String(fee.amount || 500));
                       }
                     }}
                     className={`flex-1 py-2.5 rounded-2xl font-black text-xs transition cursor-pointer shadow-md flex items-center justify-center gap-1.5 ${
@@ -1385,12 +1351,14 @@ export default function FeeManagement() {
                       <span className={`px-2.5 py-1 rounded-full text-[10px] font-black flex items-center gap-1 w-fit ${
                         status === 'Paid'
                           ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                          : status === 'Upcoming'
+                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                            : 'bg-rose-50 text-rose-700 border border-rose-200'
                       }`}>
                         <span className={`w-1.5 h-1.5 rounded-full ${
-                          status === 'Paid' ? 'bg-emerald-500' : 'bg-rose-500'
+                          status === 'Paid' ? 'bg-emerald-500' : status === 'Upcoming' ? 'bg-amber-500' : 'bg-rose-500'
                         }`} />
-                        {status === 'Paid' ? 'Paid' : 'Pending Dues'}
+                        {status === 'Paid' ? 'Paid' : status === 'Upcoming' ? `Due ${fee.due_date_hint || '28th'}` : 'Pending Dues'}
                       </span>
                     </td>
                     <td className="py-4 px-5 text-right space-x-1.5">
@@ -1399,14 +1367,14 @@ export default function FeeManagement() {
                           setPaymentModalFee(fee);
                           const pMonths = getCadetPendingMonths(fee);
                           if (pMonths.length > 0) {
-                            setPaymentMonth(`${pMonths[0]} 2026`);
+                            setPaymentMonth(pMonths[0]);
                           }
                           if (admPendingAmt > 0 && pendingAmt === 0) {
                             setPaymentType('ADMISSION');
                             setPaymentAmount(String(admPendingAmt));
                           } else {
                             setPaymentType('MONTHLY');
-                            setPaymentAmount(pendingAmt > 0 ? String(pendingAmt) : '500');
+                            setPaymentAmount(pendingAmt > 0 ? String(pendingAmt) : String(fee.amount || 500));
                           }
                         }}
                         className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 rounded-xl font-black text-xs transition cursor-pointer shadow-sm inline-flex items-center gap-1"
@@ -1667,8 +1635,8 @@ export default function FeeManagement() {
                       className="w-full bg-rose-50/40 border border-rose-200 rounded-xl px-3 py-2.5 text-gray-900 font-black focus:bg-white focus:outline-none focus:border-red-500 cursor-pointer shadow-2xs text-xs"
                     >
                       {pendingMonths.map(m => (
-                        <option key={m} value={`${m} 2026`}>
-                          ⚠️ {m} 2026 (Pending Due)
+                        <option key={m} value={m}>
+                          {m}
                         </option>
                       ))}
                     </select>

@@ -7,9 +7,10 @@ import {
   PieChart, Activity, UserPlus, Check, Star, Sparkles, Flame, LogIn, BookOpen
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { fetchStudents, fetchFees, getStoredStudents, getStandardBranchName } from '../../services/api';
+import { fetchStudents, fetchFees, getStoredStudents, getStandardBranchName, getGlobalFeeSettings } from '../../services/api';
 import { INITIAL_BRANCHES } from '../../services/initialData';
 import { buildRealDatabaseActivities } from '../../services/activityLogger';
+import { buildCadetFeeSummary } from '../../utils/feeLedger';
 
 export default function DashboardPortal() {
   const { user, activeBranch } = useAuth();
@@ -212,32 +213,12 @@ export default function DashboardPortal() {
     let pending = 0;
     let dueCadets = 0;
 
-    let defaultMonthlyFee = 500;
-    try {
-      const globalSettings = JSON.parse(localStorage.getItem('bama_global_fee_settings') || '{}');
-      if (globalSettings.defaultMonthlyFee) {
-        defaultMonthlyFee = parseFloat(globalSettings.defaultMonthlyFee) || 500;
-      }
-    } catch(e) {}
+    const globalSettings = getGlobalFeeSettings();
 
     filteredStudents.forEach(s => {
-      let monthlyRate = parseFloat(s.feeAmount ?? s.fee_amount ?? s.monthlyFee);
-      if (isNaN(monthlyRate) || monthlyRate < 100) {
-        monthlyRate = defaultMonthlyFee;
-      }
-
-      const isFullyPaid = (s.feeStatus === 'Paid' || s.fee_status === 'Paid');
-      
-      let monthlyPaid = 0;
-      if (isFullyPaid) {
-        monthlyPaid = monthlyRate;
-      } else {
-        const rawPaid = parseFloat(s.initialPaidAmount ?? s.initial_paid_amount ?? s.paid_amount ?? 0);
-        monthlyPaid = isNaN(rawPaid) ? 0 : Math.min(monthlyRate, rawPaid);
-      }
-
-      const sPending = isFullyPaid ? 0 : Math.max(0, monthlyRate - monthlyPaid);
-      const sCollected = monthlyPaid;
+      const summary = buildCadetFeeSummary(s, globalSettings);
+      const sPending = summary.tuitionPendingTotal;
+      const sCollected = summary.tuitionPaidTotal;
 
       collected += sCollected;
       pending += sPending;
@@ -303,24 +284,19 @@ export default function DashboardPortal() {
 
   // 100% REAL DATABASE MONTHLY PENDING DUES LIST
   const realPendingDuesList = React.useMemo(() => {
-    // 1. Look in students array for students with pending monthly amounts
-    const stdPending = filteredStudents.filter(s => {
-      const monthlyTotal = parseFloat(s.feeAmount ?? s.fee_amount ?? 500);
-      const isPaid = (s.feeStatus === 'Paid' || s.fee_status === 'Paid');
-      const monthlyPaid = isPaid ? monthlyTotal : parseFloat(s.initialPaidAmount ?? s.initial_paid_amount ?? 0);
-      return !isPaid || monthlyPaid < monthlyTotal;
-    }).map(s => {
-      const monthlyTotal = parseFloat(s.feeAmount ?? s.fee_amount ?? 500);
-      const isPaid = (s.feeStatus === 'Paid' || s.fee_status === 'Paid');
-      const monthlyPaid = isPaid ? monthlyTotal : parseFloat(s.initialPaidAmount ?? s.initial_paid_amount ?? 0);
-      const pendingVal = Math.max(0, monthlyTotal - monthlyPaid);
-      return {
-        id: s.id || s.admissionNo,
-        name: s.name,
-        amount: `₹${pendingVal.toLocaleString()}`,
-        due: `Due August 2026`
-      };
-    });
+    const globalSettings = getGlobalFeeSettings();
+    const stdPending = filteredStudents
+      .map(s => ({ s, summary: buildCadetFeeSummary(s, globalSettings) }))
+      .filter(({ summary }) => summary.tuitionPendingTotal > 0)
+      .map(({ s, summary }) => {
+        const firstDueLabel = summary.duePeriods?.[0]?.label || summary.nextDuePeriod?.label || 'Current Cycle';
+        return {
+          id: s.id || s.admissionNo,
+          name: s.name,
+          amount: `₹${summary.tuitionPendingTotal.toLocaleString()}`,
+          due: `Due ${firstDueLabel}`
+        };
+      });
 
     if (stdPending.length > 0) return stdPending.slice(0, 4);
 

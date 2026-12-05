@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { MessageSquare, Send, CheckCircle2, Copy, FileText, Search, UserCheck, Calendar, Bell, Zap, CheckSquare, Square, Check, X, ExternalLink, Users, Shield, Award, Settings, Smartphone, Trash2, Building2, Filter } from 'lucide-react';
 import { WHATSAPP_TEMPLATES, INITIAL_BRANCHES, isStudentInBranch } from '../../services/initialData';
-import { fetchStudents, fetchBranches, openWhatsApp, resolveStudentWhatsAppRecipient, getPreferredWhatsAppChannel, setPreferredWhatsAppChannel } from '../../services/api';
+import { fetchStudents, fetchBranches, getGlobalFeeSettings, openWhatsApp, resolveStudentWhatsAppRecipient, getPreferredWhatsAppChannel, setPreferredWhatsAppChannel } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { matchStudentSearch } from '../../utils/studentValidation';
+import { formatOrdinalDay, DEFAULT_FEE_DUE_DAY } from '../../utils/feeLedger';
 
 export default function WhatsAppManagement() {
   const { user, activeBranch } = useAuth();
@@ -129,7 +130,8 @@ export default function WhatsAppManagement() {
     body = body.replace('{EVENT_TITLE}', 'Quarterly Belt Exam & Camp');
     body = body.replace('{TIME}', '8:00 AM');
     body = body.replace('{NEXT_BELT}', 'Yellow Belt');
-    body = body.replace('{DUE_DATE}', '10th of this month');
+    const feeDueLabel = `${formatOrdinalDay(getGlobalFeeSettings()?.feeDueDay ?? DEFAULT_FEE_DUE_DAY)} of this month`;
+    body = body.replace('{DUE_DATE}', feeDueLabel);
     body = body.replace('{REASON}', 'scheduled maintenance / public holiday');
     body = body.replace('{RESUME_DATE}', 'next regular training class');
     
@@ -207,7 +209,8 @@ export default function WhatsAppManagement() {
     body = body.replace('{EVENT_TITLE}', 'Quarterly Belt Exam & Camp');
     body = body.replace('{TIME}', '8:00 AM');
     body = body.replace('{NEXT_BELT}', 'Yellow Belt');
-    body = body.replace('{DUE_DATE}', '10th of this month');
+    const feeDueLabel = `${formatOrdinalDay(getGlobalFeeSettings()?.feeDueDay ?? DEFAULT_FEE_DUE_DAY)} of this month`;
+    body = body.replace('{DUE_DATE}', feeDueLabel);
     body = body.replace('{REASON}', 'scheduled maintenance / public holiday');
     body = body.replace('{RESUME_DATE}', 'next regular training class');
 

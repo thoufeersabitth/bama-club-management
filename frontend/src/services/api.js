@@ -27,7 +27,7 @@ export const SUPABASE_CONFIG = {
 };
 
 // Automatic one-time cache purge for clean roster deduplication & branch sync
-export const BAMA_DATA_VERSION = 'v13_hadihassan_and_both_najas';
+export const BAMA_DATA_VERSION = 'v14_month_end_fee_due_28';
 if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
   try {
     if (localStorage.getItem('bama_data_version') !== BAMA_DATA_VERSION) {
@@ -474,6 +474,8 @@ export const getCoveredMonthsFromDate = (joiningDateStr, frequency = 'MONTHLY') 
   return result;
 };
 
+export const DEFAULT_FEE_DUE_DAY = 28;
+
 export const getGlobalFeeSettings = () => {
   try {
     const stored = localStorage.getItem('bama_global_fee_settings');
@@ -482,9 +484,11 @@ export const getGlobalFeeSettings = () => {
       if (parsed && typeof parsed === 'object') {
         const adm = parseInt(parsed.defaultAdmissionFee);
         const monthly = parseInt(parsed.defaultMonthlyFee);
+        const dueDay = parseInt(parsed.feeDueDay);
         if (adm === 1984 || isNaN(adm) || adm < 0) parsed.defaultAdmissionFee = 1000;
         if (isNaN(monthly) || monthly <= 0) parsed.defaultMonthlyFee = 500;
         if (!parsed.defaultFeeFrequency) parsed.defaultFeeFrequency = 'MONTHLY';
+        parsed.feeDueDay = (!isNaN(dueDay) && dueDay >= 1 && dueDay <= 31) ? dueDay : DEFAULT_FEE_DUE_DAY;
         return parsed;
       }
     }
@@ -494,6 +498,7 @@ export const getGlobalFeeSettings = () => {
     defaultMonthlyFee: 500,
     defaultFeeFrequency: 'MONTHLY',
     defaultFeeFrequencyMonths: 1,
+    feeDueDay: DEFAULT_FEE_DUE_DAY,
     effectiveMonth: 'August',
     effectiveYear: 2026,
     updateExistingStudents: true,
@@ -504,19 +509,48 @@ export const getGlobalFeeSettings = () => {
 
 export const saveGlobalFeeSettings = (settings) => {
   try {
-    localStorage.setItem('bama_global_fee_settings', JSON.stringify(settings));
+    const current = getGlobalFeeSettings();
+    const dueDay = parseInt(settings?.feeDueDay ?? current.feeDueDay);
+    const normalized = {
+      ...current,
+      ...settings,
+      feeDueDay: (!isNaN(dueDay) && dueDay >= 1 && dueDay <= 31) ? dueDay : DEFAULT_FEE_DUE_DAY
+    };
+    localStorage.setItem('bama_global_fee_settings', JSON.stringify(normalized));
     window.dispatchEvent(new Event('bama_fee_settings_updated'));
   } catch (e) {}
 };
 
 export const fetchFeeSettings = async () => {
+  const localCurrent = getGlobalFeeSettings();
   try {
-    const res = await api.get('/fees/settings/');
-    if (res.data && res.data.configuration) {
-      const config = res.data.configuration;
+    const [feeRes, cmsRes] = await Promise.allSettled([
+      api.get('/fees/settings/'),
+      fetch(`https://bama-club-backend.fly.dev/api/cms-config/?_t=${Date.now()}`, {
+        headers: { 'Accept': 'application/json' },
+        cache: 'no-store'
+      })
+    ]);
+
+    let cloudDueDay = localCurrent.feeDueDay ?? DEFAULT_FEE_DUE_DAY;
+    if (cmsRes.status === 'fulfilled' && cmsRes.value?.ok) {
+      try {
+        const cmsJson = await cmsRes.value.json();
+        const cmsData = cmsJson?.data || cmsJson || {};
+        const parsedDue = parseInt(cmsData.fee_due_day ?? cmsData.feeDueDay);
+        if (!isNaN(parsedDue) && parsedDue >= 1 && parsedDue <= 31) {
+          cloudDueDay = parsedDue;
+        }
+      } catch (e) {}
+    }
+
+    if (feeRes.status === 'fulfilled' && feeRes.value?.data?.configuration) {
+      const config = feeRes.value.data.configuration;
       const settings = {
+        ...localCurrent,
         defaultAdmissionFee: config.default_admission_fee !== undefined ? parseInt(config.default_admission_fee) : 1000,
         defaultMonthlyFee: parseInt(config.default_monthly_fee) || 500,
+        feeDueDay: cloudDueDay,
         effectiveMonth: config.effective_month || 'August 2026',
         effectiveYear: 2026,
         updateExistingStudents: config.apply_to_existing_cadets,
@@ -524,7 +558,13 @@ export const fetchFeeSettings = async () => {
         monthlyFeePresets: [500, 600, 700, 800, 1000, 1200, 1500, 2000]
       };
       saveGlobalFeeSettings(settings);
-      return { settings, rateHistory: res.data.rate_history };
+      return { settings, rateHistory: feeRes.value.data.rate_history };
+    }
+
+    if (cloudDueDay !== localCurrent.feeDueDay) {
+      const merged = { ...localCurrent, feeDueDay: cloudDueDay };
+      saveGlobalFeeSettings(merged);
+      return { settings: merged, rateHistory: [] };
     }
   } catch (err) {}
   return { settings: getGlobalFeeSettings(), rateHistory: [] };
@@ -532,6 +572,18 @@ export const fetchFeeSettings = async () => {
 
 export const saveFeeSettingsBackend = async (settings) => {
   saveGlobalFeeSettings(settings);
+  const dueDay = parseInt(settings?.feeDueDay);
+  const safeDueDay = (!isNaN(dueDay) && dueDay >= 1 && dueDay <= 31) ? dueDay : DEFAULT_FEE_DUE_DAY;
+
+  try {
+    // Persist fee_due_day in Fly.io GlobalCmsConfig (non-destructive merge on backend)
+    fetch('https://bama-club-backend.fly.dev/api/cms-config/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({ fee_due_day: safeDueDay })
+    }).catch(() => {});
+  } catch (e) {}
+
   try {
     const payload = {
       default_monthly_fee: settings.defaultMonthlyFee,

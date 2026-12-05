@@ -22,7 +22,7 @@ import {
   needsProfileUpdate,
   normalizeDobToISO
 } from '../../utils/studentValidation';
-import { buildCadetFeeSummary } from '../../utils/feeLedger';
+import { buildCadetFeeSummary, formatOrdinalDay } from '../../utils/feeLedger';
 
 const getBeltBadgeClasses = (rank = '') => {
   const r = String(rank).toLowerCase();
@@ -835,7 +835,7 @@ export default function StudentPortalLogin() {
                         ₹{feeSummary.totalPending.toLocaleString()}
                       </div>
                       <p className="text-[10px] text-gray-300 mt-0.5">
-                        Rate: <strong className="text-white">₹{feeSummary.feeRate}</strong>{feeSummary.isQuarterly ? ' / Term' : ' / Mo'}
+                        Rate: <strong className="text-white">₹{feeSummary.feeRate}</strong>{feeSummary.isQuarterly ? ' / Term' : ' / Mo'} • Due {formatOrdinalDay(feeSummary.feeDueDay)}
                       </p>
                     </div>
 
@@ -974,11 +974,16 @@ export default function StudentPortalLogin() {
                         </div>
                         <div>
                           <strong className="text-white text-xs block">All Active Fees Cleared (₹0 Due)</strong>
-                          <span className="text-[11px] text-emerald-300/90">
+                          <span className="text-[11px] text-emerald-300/90 block">
                             {feeSummary.paidMonthsList.length > 0
                               ? `Cleared: ${feeSummary.paidMonthsList.join(', ')}`
                               : 'Account is in good standing'}
                           </span>
+                          {feeSummary.nextDuePeriod && (
+                            <span className="text-[10px] text-amber-300/90 font-bold block mt-0.5">
+                              🗓️ Next Fee Due Date: {feeSummary.nextDuePeriod.label} on {feeSummary.nextDuePeriod.dueDateLabel} (Month End)
+                            </span>
+                          )}
                         </div>
                       </div>
                       <button
@@ -1269,8 +1274,10 @@ export default function StudentPortalLogin() {
                         </h4>
                         <p className="text-[11px] text-gray-400 mt-0.5">
                           {feeSummary.duePeriods.length === 0
-                            ? 'All active fee periods from your joining date are cleared.'
-                            : `${feeSummary.duePeriods.length} ${feeSummary.isQuarterly ? 'term(s)' : 'month(s)'} pending payment from your joining month.`}
+                            ? (feeSummary.nextDuePeriod
+                                ? `All active dues are cleared. Next payment due on ${feeSummary.nextDuePeriod.dueDateLabel}.`
+                                : 'All active fee periods from your joining date are cleared.')
+                            : `${feeSummary.duePeriods.length} ${feeSummary.isQuarterly ? 'term(s)' : 'month(s)'} pending payment (Fees collect on ${formatOrdinalDay(feeSummary.feeDueDay)} of month).`}
                         </p>
                       </div>
 
@@ -1317,7 +1324,7 @@ export default function StudentPortalLogin() {
                                     ? `◑ Due ₹${term.pendingAmount}`
                                     : term.status === 'DUE'
                                       ? `✕ Due ₹${term.pendingAmount}`
-                                      : `Upcoming (₹${term.rate})`}
+                                      : (term.isCurrentMonthCycle ? `Due ${term.dueDateLabel}` : `Upcoming (₹${term.rate})`)}
                               </span>
                             </div>
                             <p className="text-[10px] text-gray-400 pt-2">
@@ -1366,7 +1373,9 @@ export default function StudentPortalLogin() {
                           return (
                             <div key={item.id} className="p-3 rounded-xl bg-white/[0.04] border border-white/10 text-center">
                               <span className="text-gray-300 font-bold text-xs block">{item.label}</span>
-                              <span className="text-[10px] text-gray-400 font-mono">Upcoming (₹{item.rate})</span>
+                              <span className="text-[10px] text-amber-300/90 font-mono">
+                                {item.isCurrentMonthCycle ? `Due ${item.dueDateLabel} (₹${item.rate})` : `Upcoming (₹${item.rate})`}
+                              </span>
                             </div>
                           );
                         })}

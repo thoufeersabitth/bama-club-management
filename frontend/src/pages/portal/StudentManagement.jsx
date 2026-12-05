@@ -25,6 +25,14 @@ import {
   normalizeDobToISO,
   validateStudentPhone
 } from '../../utils/studentValidation';
+import {
+  buildCadetFeeSummary,
+  DEFAULT_FEE_DUE_DAY,
+  formatOrdinalDay,
+  getEffectiveDueDayForMonth,
+  isBillingPeriodDue,
+  matchesPaidMonthLabel
+} from '../../utils/feeLedger';
 
 const FIXED_AVATAR_DIM = 300;
 const BLOOD_GROUP_OPTIONS = ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'];
@@ -1048,6 +1056,12 @@ export default function StudentManagement() {
         const newAdm = parseInt(branchFeeData.admissionFee) >= 0 ? parseInt(branchFeeData.admissionFee) : 1000;
         const newMonthly = parseInt(branchFeeData.monthlyFee) || 500;
         const newSchool = parseInt(branchFeeData.schoolBatchFee) || 500;
+        const dueDayVal = parseInt(globalFeeSettings?.feeDueDay) || DEFAULT_FEE_DUE_DAY;
+
+        // Also sync global feeDueDay to backend so Parent Portal & all devices apply the same due date
+        const updatedGlobalWithDue = { ...globalFeeSettings, feeDueDay: dueDayVal };
+        saveGlobalFeeSettings(updatedGlobalWithDue);
+        saveFeeSettingsBackend(updatedGlobalWithDue).catch(() => {});
 
         const isBranchSchool = branchName.toLowerCase().includes('school') || branchName.toLowerCase().includes('amlp') || branchName.toLowerCase().includes('gmlp') || branchName.toLowerCase().includes('ansar') || branchName.toLowerCase().includes('btamup');
         const effectiveMode = branchFeeData.billingMode || (isBranchSchool ? 'TERM_ONLY' : 'MONTHLY_ONLY');
@@ -1184,11 +1198,13 @@ export default function StudentManagement() {
       }
 
       // Global Fallback Save
+      const dueDayVal = parseInt(globalFeeSettings?.feeDueDay) || DEFAULT_FEE_DUE_DAY;
       const updatedGlobal = {
         ...globalFeeSettings,
         defaultAdmissionFee: parseInt(branchFeeData.admissionFee) >= 0 ? parseInt(branchFeeData.admissionFee) : 1000,
         defaultMonthlyFee: parseInt(branchFeeData.monthlyFee) || 500,
-        defaultSchoolBatchFee: parseInt(branchFeeData.schoolBatchFee) || 500
+        defaultSchoolBatchFee: parseInt(branchFeeData.schoolBatchFee) || 500,
+        feeDueDay: dueDayVal
       };
       saveGlobalFeeSettings(updatedGlobal);
       await saveFeeSettingsBackend(updatedGlobal);
@@ -2542,12 +2558,11 @@ export default function StudentManagement() {
           {/* RIGHT COLUMN: FINANCIAL HUB & DUES LEDGER */}
           <div className="lg:col-span-2 space-y-5">
             
-            {/* Outstanding Balance Banner */}
+            {/* Outstanding Balance Banner (Synced with Cadet Portal Ledger) */}
             {(() => {
-              const cadetFreq = String(std.fee_frequency || std.feeFrequency || 'MONTHLY').toUpperCase();
-              const isQuarterly = cadetFreq === 'QUARTERLY' || cadetFreq === '3_MONTHS' || cadetFreq === 'SCHOOL_BATCH';
-              const isTuitionCleared = monthlyPaid >= monthlyRate || (Array.isArray(std.paid_months) && std.paid_months.length > 0) || (Array.isArray(std.paidMonths) && std.paidMonths.length > 0);
-              const effectiveTotalPending = admPending + (isTuitionCleared ? 0 : monthlyRate);
+              const ledgerSummary = buildCadetFeeSummary(std, globalFeeSettings);
+              const isQuarterly = ledgerSummary.isQuarterly;
+              const effectiveTotalPending = ledgerSummary.totalPending;
 
               return (
                 <div className={`p-4 sm:p-5 rounded-2xl border ${
@@ -2567,6 +2582,11 @@ export default function StudentManagement() {
                       </div>
                       <p className="text-xs mt-1 font-medium opacity-90">
                         Total Collected: <strong>₹{totalCollected.toLocaleString()}</strong> • {isQuarterly ? '3-Month Term Fee' : 'Monthly Tuition'}: <strong>₹{monthlyRate} {isQuarterly ? '/ 3 Mos' : '/ mo'}</strong>
+                        {effectiveTotalPending === 0 && ledgerSummary.nextDuePeriod && (
+                          <span className="ml-2 text-emerald-800 font-bold">
+                            • Next Due: {ledgerSummary.nextDuePeriod.dueDateLabel}
+                          </span>
+                        )}
                       </p>
                     </div>
 
@@ -2613,10 +2633,10 @@ export default function StudentManagement() {
 
             {/* Fee Breakdown Cards */}
             {(() => {
-              const cadetFreq = String(std.fee_frequency || std.feeFrequency || 'MONTHLY').toUpperCase();
-              const isQuarterly = cadetFreq === 'QUARTERLY' || cadetFreq === '3_MONTHS' || cadetFreq === 'SCHOOL_BATCH';
-              const isTuitionCleared = monthlyPaid >= monthlyRate || (Array.isArray(std.paid_months) && std.paid_months.length > 0) || (Array.isArray(std.paidMonths) && std.paidMonths.length > 0);
-              const tuitionPendingAmt = isTuitionCleared ? 0 : monthlyRate;
+              const ledgerSummary = buildCadetFeeSummary(std, globalFeeSettings);
+              const isQuarterly = ledgerSummary.isQuarterly;
+              const isTuitionCleared = ledgerSummary.tuitionPendingTotal === 0;
+              const tuitionPendingAmt = ledgerSummary.tuitionPendingTotal;
 
               return (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2710,31 +2730,37 @@ export default function StudentManagement() {
               // ----------------------------------------------------
               if (isQuarterly) {
                 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-                const currentMonthIdx = new Date().getMonth(); // 7 for August
+                const nowRef = new Date();
+                const feeDueDayVal = parseInt(globalFeeSettings?.feeDueDay) || DEFAULT_FEE_DUE_DAY;
 
                 const schoolTerms = [];
                 for (let t = 0; t < 4; t++) {
                   const termMonths = [];
-                  const termStartGlobalIdx = joiningMonthIdx + (t * 3);
+                  const termStartGlobalIdx = (startYear * 12 + joiningMonthIdx) + (t * 3);
 
                   for (let i = 0; i < 3; i++) {
                     const globalIdx = termStartGlobalIdx + i;
                     const mIdx = globalIdx % 12;
-                    const yr = startYear + Math.floor(globalIdx / 12);
+                    const yr = Math.floor(globalIdx / 12);
                     termMonths.push(`${MONTH_NAMES[mIdx]} ${yr}`);
                   }
+                  const startYearNum = Math.floor(termStartGlobalIdx / 12);
+                  const startMonthNum = termStartGlobalIdx % 12;
                   const startM = termMonths[0].split(' ')[0];
                   const endM = termMonths[2].split(' ')[0];
                   const yr1 = termMonths[0].split(' ')[1];
                   const yr2 = termMonths[2].split(' ')[1];
                   const yrLabel = yr1 === yr2 ? yr1 : `${yr1}–${yr2}`;
 
-                  const allInList = termMonths.every(m => paidMonthsList.includes(m));
+                  const anyInList = termMonths.some(m => {
+                    const [mn, my] = m.split(' ');
+                    return matchesPaidMonthLabel(paidMonthsList, mn, Number(my));
+                  });
                   const coveredByTotal = totalPaidAmount >= (t + 1) * monthlyRate;
-                  const isPaid = allInList || coveredByTotal;
+                  const isPaid = anyInList || coveredByTotal;
 
-                  // Term is only overdue/due if it has started (past or current month)
-                  const isCurrentOrPastTerm = termStartGlobalIdx <= (joiningMonthIdx + Math.max(0, currentMonthIdx - joiningMonthIdx));
+                  // Term is only due once its starting month reaches configured feeDueDay (e.g. 28th)
+                  const isCurrentOrPastTerm = isBillingPeriodDue(startYearNum, startMonthNum, nowRef, feeDueDayVal);
                   const isUpcomingTerm = !isCurrentOrPastTerm;
 
                   schoolTerms.push({
@@ -2942,34 +2968,60 @@ export default function StudentManagement() {
               }
 
               // ----------------------------------------------------
-              // B. REGULAR DOJO: STRICT 1-MONTH MONTHLY LEDGER
+              // B. REGULAR DOJO: STRICT 1-MONTH MONTHLY LEDGER (Month-End Due Rule)
               // ----------------------------------------------------
-              const ALL_MONTHS = [
-                'January 2026', 'February 2026', 'March 2026', 'April 2026',
-                'May 2026', 'June 2026', 'July 2026', 'August 2026',
-                'September 2026', 'October 2026', 'November 2026', 'December 2026'
+              const MONTH_NAMES_FULL = [
+                'January', 'February', 'March', 'April', 'May', 'June',
+                'July', 'August', 'September', 'October', 'November', 'December'
               ];
+              const nowRef = new Date();
+              const curYear = nowRef.getFullYear();
+              const curMonthIdx = nowRef.getMonth();
+              const curGlobalIdx = curYear * 12 + curMonthIdx;
+              const joinGlobalIdx = startYear * 12 + joiningMonthIdx;
+              const feeDueDayVal = parseInt(globalFeeSettings?.feeDueDay) || DEFAULT_FEE_DUE_DAY;
 
-              const currentMonthIdx = new Date().getMonth(); // 7 for August
+              // Include any trailing unpaid months from prior year (e.g. unpaid Dec 2026 shown in Jan 2027)
+              const monthEntries = [];
+              const carryStart = Math.max(joinGlobalIdx, curGlobalIdx - 12);
+              for (let gIdx = carryStart; gIdx < curYear * 12; gIdx++) {
+                const yr = Math.floor(gIdx / 12);
+                const mIdx = gIdx % 12;
+                const label = `${MONTH_NAMES_FULL[mIdx]} ${yr}`;
+                const explicitlyPaid = matchesPaidMonthLabel(paidMonthsList, MONTH_NAMES_FULL[mIdx], yr);
+                if (!explicitlyPaid) {
+                  monthEntries.push({ yr, mIdx, label, isBeforeJoining: false, explicitlyPaid: false });
+                }
+              }
+              MONTH_NAMES_FULL.forEach((mName, mIdx) => {
+                const gIdx = curYear * 12 + mIdx;
+                const isBeforeJoining = gIdx < joinGlobalIdx;
+                const label = `${mName} ${curYear}`;
+                const explicitlyPaid = matchesPaidMonthLabel(paidMonthsList, mName, curYear);
+                monthEntries.push({ yr: curYear, mIdx, label, isBeforeJoining, explicitlyPaid });
+              });
 
-              const monthlyBreakdown = ALL_MONTHS.map((mName, idx) => {
-                const isBeforeJoining = idx < joiningMonthIdx;
-                const explicitlyPaid = paidMonthsList.includes(mName);
-                const isPaid = isBeforeJoining ? true : explicitlyPaid;
-                const isPastOrCurrent = idx <= currentMonthIdx;
-                const isFuture = idx > currentMonthIdx;
+              const monthlyBreakdown = monthEntries.map((entry) => {
+                const isPaid = entry.isBeforeJoining ? true : entry.explicitlyPaid;
+                const isDueNow = !entry.isBeforeJoining && isBillingPeriodDue(entry.yr, entry.mIdx, nowRef, feeDueDayVal);
+                const isFuture = !entry.isBeforeJoining && !isDueNow;
+                const dueDayEff = getEffectiveDueDayForMonth(entry.yr, entry.mIdx, feeDueDayVal);
+                const dueDateLabel = `${dueDayEff} ${MONTH_NAMES_FULL[entry.mIdx].slice(0, 3)}`;
+                const isCurrentMonth = (entry.yr === curYear && entry.mIdx === curMonthIdx);
                 const applicableRateForMonth = (isFuture && (std.scheduled_fee_amount || std.next_month_fee))
                   ? (parseInt(std.scheduled_fee_amount || std.next_month_fee) || monthlyRate)
                   : monthlyRate;
 
                 return {
-                  month: mName,
+                  month: entry.label,
                   rate: applicableRateForMonth,
-                  isBeforeJoining,
+                  dueDateLabel,
+                  isCurrentMonth,
+                  isBeforeJoining: entry.isBeforeJoining,
                   isPaid,
-                  isPastOrCurrent,
+                  isPastOrCurrent: isDueNow,
                   isFuture,
-                  status: isBeforeJoining ? 'Before Joining' : isPaid ? 'Paid' : isPastOrCurrent ? 'Overdue' : 'Upcoming'
+                  status: entry.isBeforeJoining ? 'Before Joining' : isPaid ? 'Paid' : isDueNow ? 'Overdue' : 'Upcoming'
                 };
               });
 
@@ -3217,8 +3269,8 @@ export default function StudentManagement() {
                             />
                             <span>{m.month}</span>
                           </div>
-                          <span className={`block text-[10px] font-semibold mt-0.5 ${isSelected ? 'text-black font-bold' : 'text-gray-500'}`}>
-                            🗓️ Advance (₹{m.rate})
+                          <span className={`block text-[10px] font-semibold mt-0.5 ${isSelected ? 'text-black font-bold' : m.isCurrentMonth ? 'text-amber-700 font-bold' : 'text-gray-500'}`}>
+                            {m.isCurrentMonth ? `🗓️ Due ${m.dueDateLabel} (₹${m.rate})` : `🗓️ Advance (₹${m.rate})`}
                           </span>
                         </div>
                       );
@@ -3711,17 +3763,9 @@ export default function StudentManagement() {
                   </td>
                   <td className="py-4 px-5">
                     {(() => {
-                      const rawRate = parseFloat(std.feeAmount ?? std.fee_amount ?? globalFeeSettings?.defaultMonthlyFee ?? 500);
-                      const monthlyRate = (isNaN(rawRate) || rawRate < 100) 
-                        ? (parseFloat(globalFeeSettings?.defaultMonthlyFee) || 500) 
-                        : rawRate;
-
-                      const admFee = parseFloat(std.admissionFee ?? std.admission_fee ?? 1000);
-                      const admPaid = parseFloat(std.admissionFeePaidAmount ?? std.admission_fee_paid_amount ?? (std.admissionFeePaid ? admFee : 0));
-                      const admPending = (admFee === 0 || std.admissionFeePaid === true || std.admission_fee_paid === true) ? 0 : Math.max(0, admFee - admPaid);
-                      const monthlyPaid = parseFloat(std.initialPaidAmount ?? std.initial_paid_amount ?? 0);
-                      const monthlyPending = Math.max(0, monthlyRate - monthlyPaid);
-                      const totalPending = admPending + monthlyPending;
+                      const feeSummary = buildCadetFeeSummary(std, globalFeeSettings);
+                      const monthlyRate = feeSummary.feeRate;
+                      const totalPending = feeSummary.totalPending;
 
                       return (
                         <div className="space-y-1">
@@ -5882,6 +5926,52 @@ export default function StudentManagement() {
                       </div>
                       <p className="text-amber-900 font-medium leading-tight pl-5">
                         ഇപ്പോൾ നൽകുന്ന ഏറ്റവും പുതിയ ഫീസ് (Admission: ₹{branchFeeData.admissionFee || 1000}, Monthly: ₹{branchFeeData.monthlyFee || 500}) പുതിയതായി ചേരുന്ന എല്ലാ കുട്ടികൾക്കും <strong>ഉടൻ തന്നെ ബാധകമായിരിക്കും</strong>.
+                      </p>
+                    </div>
+
+                    {/* Monthly Fee Due Day Setting (Month-End Cutoff) */}
+                    <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-2 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="font-black text-indigo-950 flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5 text-indigo-600 flex-shrink-0" />
+                          <span>പ്രതിമാസ ഫീസ് ഡ്യൂ തീയതി (Monthly Fee Due Day)</span>
+                        </label>
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white font-black text-[10px] font-mono">
+                          {formatOrdinalDay(globalFeeSettings.feeDueDay ?? DEFAULT_FEE_DUE_DAY)} of Month
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {[25, 28, 29, 30, 1, 5, 10].map(dayVal => {
+                          const activeDue = parseInt(globalFeeSettings.feeDueDay) || DEFAULT_FEE_DUE_DAY;
+                          return (
+                            <button
+                              key={dayVal}
+                              type="button"
+                              onClick={() => setGlobalFeeSettings({ ...globalFeeSettings, feeDueDay: dayVal })}
+                              className={`px-2.5 py-1 rounded-lg font-mono font-black text-[11px] transition cursor-pointer ${
+                                activeDue === dayVal
+                                  ? 'bg-indigo-600 text-white shadow-sm'
+                                  : 'bg-white text-indigo-900 border border-indigo-200 hover:bg-indigo-100'
+                              }`}
+                            >
+                              {dayVal}{dayVal === 28 ? ' (Default)' : ''}
+                            </button>
+                          );
+                        })}
+                        <input
+                          type="number"
+                          min="1"
+                          max="31"
+                          value={globalFeeSettings.feeDueDay ?? DEFAULT_FEE_DUE_DAY}
+                          onChange={(e) => {
+                            const v = Math.min(31, Math.max(1, parseInt(e.target.value, 10) || DEFAULT_FEE_DUE_DAY));
+                            setGlobalFeeSettings({ ...globalFeeSettings, feeDueDay: v });
+                          }}
+                          className="w-16 bg-white border border-indigo-300 rounded-lg px-2 py-1 text-center font-mono font-black text-xs text-indigo-950"
+                        />
+                      </div>
+                      <p className="text-[10.5px] text-indigo-900/90 leading-snug">
+                        മാസത്തിലെ <strong>{globalFeeSettings.feeDueDay ?? DEFAULT_FEE_DUE_DAY}-ാം തീയതി</strong> മുതൽ മാത്രമേ ആ മാസത്തെ ഫീസ് Parent/Student Portal-ൽ Due / Pending ആയി കാണിക്കുകയുള്ളൂ (അതുവരെ 'Due {globalFeeSettings.feeDueDay ?? DEFAULT_FEE_DUE_DAY}th' എന്നായിരിക്കും).
                       </p>
                     </div>
 

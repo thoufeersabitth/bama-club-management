@@ -3,6 +3,57 @@ const MONTH_NAMES = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
+export const DEFAULT_FEE_DUE_DAY = 28;
+
+export const normalizeFeeDueDay = (val) => {
+  const n = parseInt(val, 10);
+  if (!Number.isFinite(n) || n < 1 || n > 31) return DEFAULT_FEE_DUE_DAY;
+  return n;
+};
+
+export const formatOrdinalDay = (day) => {
+  const n = normalizeFeeDueDay(day);
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  switch (n % 10) {
+    case 1: return `${n}st`;
+    case 2: return `${n}nd`;
+    case 3: return `${n}rd`;
+    default: return `${n}th`;
+  }
+};
+
+export const getEffectiveDueDayForMonth = (year, monthIndex, dueDay = DEFAULT_FEE_DUE_DAY) => {
+  const target = normalizeFeeDueDay(dueDay);
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  return Math.min(target, daysInMonth);
+};
+
+/**
+ * Determines whether a billing period (month or term starting month) is due as of `referenceDate`.
+ * Past months are always due. The current month only becomes due once `referenceDate.getDate()`
+ * reaches the configured `feeDueDay` (default: 28th of the month, capped at month length for Feb).
+ */
+export function isBillingPeriodDue(
+  periodYear,
+  periodMonthIndex,
+  referenceDate = new Date(),
+  feeDueDay = DEFAULT_FEE_DUE_DAY
+) {
+  const curYear = referenceDate.getFullYear();
+  const curMonthIdx = referenceDate.getMonth();
+  const curDay = referenceDate.getDate();
+
+  const curGlobalIdx = curYear * 12 + curMonthIdx;
+  const periodGlobalIdx = periodYear * 12 + periodMonthIndex;
+
+  if (periodGlobalIdx < curGlobalIdx) return true;
+  if (periodGlobalIdx > curGlobalIdx) return false;
+
+  const effectiveDueDay = getEffectiveDueDayForMonth(periodYear, periodMonthIndex, feeDueDay);
+  return curDay >= effectiveDueDay;
+}
+
 const toNumber = (value, fallback = 0) => {
   const num = parseFloat(value);
   return Number.isFinite(num) ? num : fallback;
@@ -28,11 +79,11 @@ const parseJoiningDate = (student, fallbackDate) => {
   return { year: fallbackDate.getFullYear(), monthIndex: fallbackDate.getMonth(), iso: null };
 };
 
-const matchesPaidMonthLabel = (paidList, monthName, year) => {
+export const matchesPaidMonthLabel = (paidList, monthName, year) => {
   const fullLabel = `${monthName} ${year}`.toLowerCase();
   const shortMonth = monthName.toLowerCase();
   return paidList.some((entry) => {
-    const clean = entry.toLowerCase();
+    const clean = String(entry || '').toLowerCase().trim();
     return clean === fullLabel || clean.includes(fullLabel) || clean === shortMonth;
   });
 };
@@ -84,6 +135,7 @@ export function resolveStudentFeePlan(student = {}, globalFeeSettings = {}) {
 
 /**
  * Builds a complete, itemized tuition & admission fee ledger for a cadet.
+ * Monthly/Term dues only trigger once the billing period reaches `feeDueDay` (default 28th of month).
  */
 export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, referenceDate = new Date()) {
   const plan = resolveStudentFeePlan(student, globalFeeSettings);
@@ -91,6 +143,7 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
   const tuitionPaidTotal = Math.max(0, toNumber(student?.initial_paid_amount ?? student?.initialPaidAmount, 0));
   const explicitPending = Math.max(0, toNumber(student?.pending_amount ?? student?.pendingAmount, 0));
   const explicitStatusLow = String(student?.fee_status || student?.feeStatus || '').trim().toLowerCase();
+  const feeDueDay = normalizeFeeDueDay(globalFeeSettings?.feeDueDay ?? globalFeeSettings?.fee_due_day ?? DEFAULT_FEE_DUE_DAY);
 
   const curYear = referenceDate.getFullYear();
   const curMonthIdx = referenceDate.getMonth();
@@ -111,11 +164,15 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
         termMonths.push(`${MONTH_NAMES[mIdx]} ${yr}`);
       }
 
+      const startYear = Math.floor(termStartGlobalIdx / 12);
+      const startMonthIdx = termStartGlobalIdx % 12;
       const startM = termMonths[0].split(' ')[0];
       const endM = termMonths[2].split(' ')[0];
       const yr1 = termMonths[0].split(' ')[1];
       const yr2 = termMonths[2].split(' ')[1];
       const yrLabel = yr1 === yr2 ? yr1 : `${yr1}–${yr2}`;
+      const effectiveDueDay = getEffectiveDueDayForMonth(startYear, startMonthIdx, feeDueDay);
+      const dueDateLabel = `${effectiveDueDay} ${startM.slice(0, 3)} ${startYear}`;
 
       const anyMonthInList = termMonths.some((m) => {
         const [mn, my] = m.split(' ');
@@ -130,7 +187,7 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
         tuitionPaidTotal > t * plan.feeRate
       );
       const isPaid = (anyMonthInList && !isPartialTerm) || coveredByTotal;
-      const isCurrentOrPast = termStartGlobalIdx <= curGlobalIdx;
+      const isDueNow = isBillingPeriodDue(startYear, startMonthIdx, referenceDate, feeDueDay);
 
       const paidForTerm = isPaid
         ? plan.feeRate
@@ -141,7 +198,7 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
         ? 0
         : isPartialTerm
           ? explicitPending
-          : isCurrentOrPast
+          : isDueNow
             ? plan.feeRate
             : 0;
 
@@ -153,7 +210,9 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
         rate: plan.feeRate,
         paidAmount: paidForTerm,
         pendingAmount: dueForTerm,
-        status: isPaid ? 'PAID' : isPartialTerm ? 'PARTIAL' : isCurrentOrPast ? 'DUE' : 'UPCOMING',
+        dueDateLabel,
+        isCurrentMonthCycle: termStartGlobalIdx === curGlobalIdx,
+        status: isPaid ? 'PAID' : isPartialTerm ? 'PARTIAL' : isDueNow ? 'DUE' : 'UPCOMING',
       });
     }
 
@@ -166,12 +225,14 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
 
     return {
       ...plan,
+      feeDueDay,
       joiningDate: joining.iso,
       paidMonthsList,
       periods: terms,
       paidPeriods,
       duePeriods,
       upcomingPeriods,
+      nextDuePeriod: upcomingPeriods[0] || null,
       tuitionPaidTotal,
       tuitionPendingTotal,
       totalPaid,
@@ -180,7 +241,8 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
     };
   }
 
-  // Regular Dojo Monthly Ledger (for the active calendar year)
+  // Regular Dojo Monthly Ledger
+  // Include any trailing unpaid months from the prior calendar year (e.g., Dec 2026 checked in Jan 2027)
   const displayYear = curYear;
   const lastPaidLabel = paidMonthsList.length > 0 ? paidMonthsList[paidMonthsList.length - 1].toLowerCase() : '';
   const hasPartialLatestMonth = (
@@ -190,18 +252,21 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
     paidMonthsList.length > 0
   );
 
-  const periods = MONTH_NAMES.map((mName, idx) => {
-    const periodGlobalIdx = displayYear * 12 + idx;
+  const buildMonthEntry = (yr, idx, isPriorCarryover = false) => {
+    const mName = MONTH_NAMES[idx];
+    const periodGlobalIdx = yr * 12 + idx;
     const isBeforeJoining = periodGlobalIdx < joinGlobalIdx;
-    const label = `${mName} ${displayYear}`;
-    const inPaidList = matchesPaidMonthLabel(paidMonthsList, mName, displayYear);
+    const label = `${mName} ${yr}`;
+    const inPaidList = matchesPaidMonthLabel(paidMonthsList, mName, yr);
     const isThisPartialMonth = (
       hasPartialLatestMonth &&
       inPaidList &&
       (lastPaidLabel === label.toLowerCase() || lastPaidLabel.includes(mName.toLowerCase()))
     );
     const isPaid = !isBeforeJoining && inPaidList && !isThisPartialMonth;
-    const isCurrentOrPast = periodGlobalIdx <= curGlobalIdx;
+    const isDueNow = !isBeforeJoining && isBillingPeriodDue(yr, idx, referenceDate, feeDueDay);
+    const effectiveDueDay = getEffectiveDueDayForMonth(yr, idx, feeDueDay);
+    const dueDateLabel = `${effectiveDueDay} ${mName.slice(0, 3)} ${yr}`;
 
     let status = 'UPCOMING';
     let paidAmount = 0;
@@ -216,7 +281,7 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
     } else if (isPaid) {
       status = 'PAID';
       paidAmount = plan.feeRate;
-    } else if (isCurrentOrPast) {
+    } else if (isDueNow) {
       status = 'DUE';
       pendingAmount = plan.feeRate;
     } else {
@@ -224,23 +289,50 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
     }
 
     return {
-      id: `${mName.toLowerCase()}-${displayYear}`,
+      id: `${mName.toLowerCase()}-${yr}`,
       label,
       shortLabel: mName.slice(0, 3),
+      year: yr,
+      monthIndex: idx,
       rate: plan.feeRate,
       paidAmount,
       pendingAmount,
+      dueDateLabel,
+      isCurrentMonthCycle: periodGlobalIdx === curGlobalIdx,
+      isPriorCarryover,
       status,
     };
-  });
+  };
+
+  // Check prior year unpaid months since joining (capped at 12 months back)
+  const priorUnpaidPeriods = [];
+  const startCarryIdx = Math.max(joinGlobalIdx, curGlobalIdx - 12);
+  const yearStartGlobalIdx = displayYear * 12;
+  for (let gIdx = startCarryIdx; gIdx < yearStartGlobalIdx; gIdx++) {
+    const yr = Math.floor(gIdx / 12);
+    const idx = gIdx % 12;
+    const entry = buildMonthEntry(yr, idx, true);
+    if (entry.status === 'DUE' || entry.status === 'PARTIAL') {
+      priorUnpaidPeriods.push(entry);
+    }
+  }
+
+  const currentYearPeriods = MONTH_NAMES.map((_, idx) => buildMonthEntry(displayYear, idx, false));
+  const periods = [...priorUnpaidPeriods, ...currentYearPeriods];
 
   const paidPeriods = periods.filter((p) => p.status === 'PAID');
   const duePeriods = periods.filter((p) => p.status === 'DUE' || p.status === 'PARTIAL');
   const upcomingPeriods = periods.filter((p) => p.status === 'UPCOMING');
 
-  // If the student paid months from a prior year or has recorded initial payment while no monthly dues are open
+  // Do NOT fall back to raw explicitPending if the only open month is upcoming (before the 28th due date)
   let tuitionPendingTotal = duePeriods.reduce((sum, p) => sum + p.pendingAmount, 0);
-  if (duePeriods.length === 0 && explicitStatusLow !== 'paid' && explicitPending > 0 && paidPeriods.length === 0) {
+  if (
+    duePeriods.length === 0 &&
+    upcomingPeriods.length === 0 &&
+    explicitStatusLow !== 'paid' &&
+    explicitPending > 0 &&
+    paidPeriods.length === 0
+  ) {
     tuitionPendingTotal = explicitPending;
   }
 
@@ -249,6 +341,7 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
 
   return {
     ...plan,
+    feeDueDay,
     displayYear,
     joiningDate: joining.iso,
     paidMonthsList,
@@ -256,6 +349,7 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
     paidPeriods,
     duePeriods,
     upcomingPeriods,
+    nextDuePeriod: upcomingPeriods.find((p) => p.isCurrentMonthCycle) || upcomingPeriods[0] || null,
     tuitionPaidTotal,
     tuitionPendingTotal,
     totalPaid,
