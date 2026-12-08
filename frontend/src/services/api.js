@@ -27,7 +27,7 @@ export const SUPABASE_CONFIG = {
 };
 
 // Automatic one-time cache purge for clean roster deduplication & branch sync
-export const BAMA_DATA_VERSION = 'v15_whatsapp_custom_branch_fix';
+export const BAMA_DATA_VERSION = 'v16_receipt_branch_fees_fixed';
 if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
   try {
     if (localStorage.getItem('bama_data_version') !== BAMA_DATA_VERSION) {
@@ -684,7 +684,7 @@ export const updateBranchFeeSettings = async (branchId, feeData) => {
       }
     } catch (e) {}
 
-    // 3. Save to dedicated branch fees map under ID, name, and UUID
+    // 3. Save to dedicated branch fees map under ID, name, and UUID (local + Fly.io cms-config cloud)
     try {
       const storedMap = localStorage.getItem('bama_branch_fees_map');
       const map = storedMap ? JSON.parse(storedMap) : {};
@@ -693,6 +693,24 @@ export const updateBranchFeeSettings = async (branchId, feeData) => {
       if (matchedName) map[matchedName] = { ...(map[matchedName] || {}), ...feeData };
       if (matchedCode) map[matchedCode] = { ...(map[matchedCode] || {}), ...feeData };
       localStorage.setItem('bama_branch_fees_map', JSON.stringify(map));
+
+      // Sync full branch_fees_map to Fly.io GlobalCmsConfig (merged non-destructively on backend)
+      try {
+        const cmsGet = await fetchWithTimeout(`https://bama-club-backend.fly.dev/api/cms-config/?_t=${Date.now()}`, {
+          headers: { 'Accept': 'application/json' },
+          cache: 'no-store'
+        }, 4500);
+        const existingCms = (cmsGet && cmsGet.ok) ? await cmsGet.json() : {};
+        const existingCloudMap = (existingCms?.branch_fees_map && typeof existingCms.branch_fees_map === 'object')
+          ? existingCms.branch_fees_map
+          : {};
+        const mergedCloudMap = { ...existingCloudMap, ...map };
+        await fetchWithTimeout('https://bama-club-backend.fly.dev/api/cms-config/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          body: JSON.stringify({ branch_fees_map: mergedCloudMap })
+        }, 6000);
+      } catch (cloudErr) {}
     } catch (e) {}
 
     invalidateBranchesCache();
@@ -854,7 +872,9 @@ export const getStoredStudents = () => {
 
             const adm = st.admissionNo || st.admission_no || st.registration_no || '';
             const admFee = parseFloat(st.admissionFee ?? st.admission_fee ?? 1000);
-            const admPaid = parseFloat(st.admissionFeePaidAmount ?? st.admission_fee_paid_amount ?? admFee);
+            const admFlagPaid = st.admissionFeePaid === true || st.admission_fee_paid === true;
+            const rawAdmPaid = parseFloat(st.admissionFeePaidAmount ?? st.admission_fee_paid_amount ?? (admFlagPaid ? admFee : 0));
+            const admPaid = admFlagPaid ? Math.max(admFee, isNaN(rawAdmPaid) ? 0 : rawAdmPaid) : (isNaN(rawAdmPaid) ? 0 : rawAdmPaid);
             let monthlyFee = parseFloat(st.feeAmount ?? st.fee_amount ?? 500);
             if (isNaN(monthlyFee) || monthlyFee < 100) {
               monthlyFee = 500;
@@ -1349,7 +1369,9 @@ export const fetchStudents = async (params = {}) => {
 
         const adm = s.admissionNo || s.admission_no || '';
         const admFee = parseFloat(s.admissionFee ?? s.admission_fee ?? 1000);
-        const admPaid = parseFloat(s.admissionFeePaidAmount ?? s.admission_fee_paid_amount ?? admFee);
+        const admFlagPaid = s.admissionFeePaid === true || s.admission_fee_paid === true;
+        const rawAdmPaid = parseFloat(s.admissionFeePaidAmount ?? s.admission_fee_paid_amount ?? (admFlagPaid ? admFee : 0));
+        const admPaid = admFlagPaid ? Math.max(admFee, isNaN(rawAdmPaid) ? 0 : rawAdmPaid) : (isNaN(rawAdmPaid) ? 0 : rawAdmPaid);
         const monthlyFee = parseFloat(s.feeAmount ?? s.fee_amount ?? 500);
         const monthlyPaid = parseFloat(s.initialPaidAmount ?? s.initial_paid_amount ?? 0);
         const pendingDues = parseFloat(s.pendingAmount ?? s.pending_amount ?? Math.max(0, (admFee + monthlyFee) - (admPaid + monthlyPaid)));
@@ -2126,10 +2148,17 @@ export const fetchBranches = async (forceRefresh = false) => {
       }, 4000)
     ]);
 
-    // A) Extract images and deleted branch IDs from CMS config
+    // A) Extract images, branch fees map, and deleted branch IDs from CMS config
     if (cmsRes && cmsRes.ok) {
       try {
         const cmsData = await cmsRes.json();
+        if (cmsData?.branch_fees_map && typeof cmsData.branch_fees_map === 'object') {
+          try {
+            const localMap = JSON.parse(localStorage.getItem('bama_branch_fees_map') || '{}');
+            const mergedMap = { ...localMap, ...cmsData.branch_fees_map };
+            localStorage.setItem('bama_branch_fees_map', JSON.stringify(mergedMap));
+          } catch (e) {}
+        }
         if (Array.isArray(cmsData?.deleted_branch_ids)) {
           cmsData.deleted_branch_ids.forEach(did => {
             if (did) {
@@ -2239,6 +2268,10 @@ export const fetchBranches = async (forceRefresh = false) => {
               monthlyFee: mFee,
               admission_fee: aFee,
               admissionFee: aFee,
+              school_batch_fee: feeInfo.schoolBatchFee ?? mFee,
+              schoolBatchFee: feeInfo.schoolBatchFee ?? mFee,
+              billing_mode: feeInfo.billingMode || b.billing_mode,
+              billingMode: feeInfo.billingMode || b.billingMode,
               isHeadOffice: b.is_head_office ?? b.isHeadOffice,
               head: b.branch_head || b.head,
               image: resolvedImg,

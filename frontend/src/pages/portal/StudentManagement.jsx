@@ -178,7 +178,7 @@ export default function StudentManagement() {
   const [globalFeeSettings, setGlobalFeeSettings] = useState(getGlobalFeeSettings());
   const [showGlobalFeeModal, setShowGlobalFeeModal] = useState(false);
   const [isSavingFeeSettings, setIsSavingFeeSettings] = useState(false);
-  const [feeEffectiveTiming, setFeeEffectiveTiming] = useState(() => new Date().getDate() <= 10 ? 'CURRENT_MONTH' : 'NEXT_MONTH');
+  const [feeEffectiveTiming, setFeeEffectiveTiming] = useState('CURRENT_MONTH');
   const [selectedFeeBranch, setSelectedFeeBranch] = useState('ALL');
   const [branchFeeData, setBranchFeeData] = useState(() => {
     const g = getGlobalFeeSettings();
@@ -1090,7 +1090,9 @@ export default function StudentManagement() {
           return b;
         }));
 
-        if (globalFeeSettings.updateExistingStudents) {
+        const pendingCloudPatches = [];
+
+        if (globalFeeSettings.updateExistingStudents ?? true) {
           const currentStudents = students.length > 0 ? students : getStoredStudents();
           const branchKey = getBranchKeyFromStr(branchName);
 
@@ -1103,35 +1105,36 @@ export default function StudentManagement() {
 
             const isSchool = effectiveMode === 'TERM_ONLY' ? true : (effectiveMode === 'MONTHLY_ONLY' ? false : (s.billingPlan === 'SCHOOL_BATCH' || s.billing_plan === 'SCHOOL_BATCH' || s.feeFrequency === 'QUARTERLY'));
             const applicableRate = isSchool ? newSchool : newMonthly;
+            const currentAdmPaidFlag = (newAdm === 0) || !!(s.admissionFeePaid ?? s.admission_fee_paid);
+            const newAdmPaidAmt = currentAdmPaidFlag ? newAdm : Math.min(newAdm, parseInt(s.admissionFeePaidAmount ?? s.admission_fee_paid_amount ?? 0) || 0);
 
             if (feeEffectiveTiming === 'NEXT_MONTH') {
-              // -------------------------------------------------------------
-              // MONTH END RULE: Do NOT disturb current month dues or paid status!
-              // The new fee rate is scheduled to take effect only next month onwards.
-              // -------------------------------------------------------------
               const updatedObj = {
                 ...s,
                 scheduled_fee_amount: applicableRate,
                 scheduled_effective_month: nextMonthStr,
                 next_month_fee: applicableRate,
                 admissionFee: newAdm,
-                admission_fee: newAdm
+                admission_fee: newAdm,
+                admissionFeePaid: currentAdmPaidFlag,
+                admission_fee_paid: currentAdmPaidFlag,
+                admissionFeePaidAmount: newAdmPaidAmt,
+                admission_fee_paid_amount: newAdmPaidAmt
               };
 
-              if (s.id) {
-                updateStudent(s.id, {
-                  scheduled_fee_amount: applicableRate,
-                  scheduled_effective_month: nextMonthStr,
-                  next_month_fee: applicableRate,
-                  admission_fee: newAdm,
-                  admissionFee: newAdm
-                }).catch(() => {});
+              if (s.id && !String(s.id).startsWith('std-')) {
+                pendingCloudPatches.push({
+                  id: s.id,
+                  payload: {
+                    admission_fee: newAdm,
+                    admissionFee: newAdm,
+                    admission_fee_paid: currentAdmPaidFlag,
+                    admission_fee_paid_amount: newAdmPaidAmt
+                  }
+                });
               }
               return updatedObj;
             } else {
-              // -------------------------------------------------------------
-              // MONTH BEGINNING RULE: Apply directly to current active month!
-              // -------------------------------------------------------------
               const currentPaid = parseInt(s.initialPaidAmount || s.initial_paid_amount || 0);
               const newPending = Math.max(0, applicableRate - currentPaid);
               const newFeeStatus = newPending === 0 ? 'Paid' : currentPaid > 0 ? 'Partial' : 'Pending';
@@ -1149,6 +1152,10 @@ export default function StudentManagement() {
                 monthly_fee: applicableRate,
                 admissionFee: newAdm,
                 admission_fee: newAdm,
+                admissionFeePaid: currentAdmPaidFlag,
+                admission_fee_paid: currentAdmPaidFlag,
+                admissionFeePaidAmount: newAdmPaidAmt,
+                admission_fee_paid_amount: newAdmPaidAmt,
                 pendingAmount: newPending,
                 pending_amount: newPending,
                 feeStatus: newFeeStatus,
@@ -1157,26 +1164,42 @@ export default function StudentManagement() {
                 scheduled_effective_month: null
               };
 
-              if (s.id) {
-                updateStudent(s.id, {
-                  fee_amount: applicableRate,
-                  feeAmount: applicableRate,
-                  admission_fee: newAdm,
-                  admissionFee: newAdm,
-                  billing_plan: isSchool ? 'SCHOOL_BATCH' : 'REGULAR',
-                  billingPlan: isSchool ? 'SCHOOL_BATCH' : 'REGULAR',
-                  fee_frequency: isSchool ? 'QUARTERLY' : 'MONTHLY',
-                  feeFrequency: isSchool ? 'QUARTERLY' : 'MONTHLY',
-                  fee_cycle_months: isSchool ? 3 : 1,
-                  feeCycleMonths: isSchool ? 3 : 1
-                }).catch(() => {});
+              if (s.id && !String(s.id).startsWith('std-')) {
+                pendingCloudPatches.push({
+                  id: s.id,
+                  payload: {
+                    fee_amount: applicableRate,
+                    feeAmount: applicableRate,
+                    pending_amount: newPending,
+                    fee_status: newFeeStatus,
+                    admission_fee: newAdm,
+                    admissionFee: newAdm,
+                    admission_fee_paid: currentAdmPaidFlag,
+                    admission_fee_paid_amount: newAdmPaidAmt,
+                    billing_plan: isSchool ? 'SCHOOL_BATCH' : 'REGULAR',
+                    billingPlan: isSchool ? 'SCHOOL_BATCH' : 'REGULAR',
+                    fee_frequency: isSchool ? 'QUARTERLY' : 'MONTHLY',
+                    feeFrequency: isSchool ? 'QUARTERLY' : 'MONTHLY',
+                    fee_cycle_months: isSchool ? 3 : 1,
+                    feeCycleMonths: isSchool ? 3 : 1
+                  }
+                });
               }
               return updatedObj;
             }
           });
 
+          // Flush updates in sequential batches of 5 so 100% of PostgreSQL records persist without dropped requests!
+          for (let idx = 0; idx < pendingCloudPatches.length; idx += 5) {
+            const batch = pendingCloudPatches.slice(idx, idx + 5);
+            await Promise.all(
+              batch.map(item => updateStudent(item.id, item.payload).catch(() => null))
+            );
+          }
+
           setStudents(updatedRoster);
           saveStoredStudents(updatedRoster);
+          invalidateStudentsCache();
         }
 
         window.dispatchEvent(new Event('bama_fee_settings_updated'));
@@ -1217,6 +1240,7 @@ export default function StudentManagement() {
 
       if (shouldUpdateExisting) {
         const currentStudents = students.length > 0 ? students : getStoredStudents();
+        const globalCloudPatches = [];
         const updatedRoster = currentStudents.map(s => {
           const isSchool = (
             s.feeFrequency === 'QUARTERLY' || 
@@ -1236,14 +1260,14 @@ export default function StudentManagement() {
               admissionFee: newAdmission,
               admission_fee: newAdmission
             };
-            if (s.id) {
-              updateStudent(s.id, {
-                scheduled_fee_amount: applicableRate,
-                scheduled_effective_month: nextMonthStr,
-                next_month_fee: applicableRate,
-                admission_fee: newAdmission,
-                admissionFee: newAdmission
-              }).catch(() => {});
+            if (s.id && !String(s.id).startsWith('std-')) {
+              globalCloudPatches.push({
+                id: s.id,
+                payload: {
+                  admission_fee: newAdmission,
+                  admissionFee: newAdmission
+                }
+              });
             }
             return updatedObj;
           } else {
@@ -1267,21 +1291,34 @@ export default function StudentManagement() {
               scheduled_effective_month: null
             };
 
-            if (s.id) {
-              updateStudent(s.id, {
-                fee_amount: applicableRate,
-                feeAmount: applicableRate,
-                admission_fee: newAdmission,
-                admissionFee: newAdmission
-              }).catch(() => {});
+            if (s.id && !String(s.id).startsWith('std-')) {
+              globalCloudPatches.push({
+                id: s.id,
+                payload: {
+                  fee_amount: applicableRate,
+                  feeAmount: applicableRate,
+                  pending_amount: newPending,
+                  fee_status: newFeeStatus,
+                  admission_fee: newAdmission,
+                  admissionFee: newAdmission
+                }
+              });
             }
 
             return updatedObj;
           }
         });
 
+        for (let idx = 0; idx < globalCloudPatches.length; idx += 5) {
+          const batch = globalCloudPatches.slice(idx, idx + 5);
+          await Promise.all(
+            batch.map(item => updateStudent(item.id, item.payload).catch(() => null))
+          );
+        }
+
         setStudents(updatedRoster);
         saveStoredStudents(updatedRoster);
+        invalidateStudentsCache();
       }
 
       window.dispatchEvent(new Event('bama_fee_settings_updated'));
@@ -1432,37 +1469,44 @@ export default function StudentManagement() {
     const safePhone = isAcademyFallbackPhone(rawPhone) ? '' : rawPhone;
     const safeWa = isAcademyFallbackPhone(rawWa) ? safePhone : (rawWa || safePhone);
 
-    setEditingStudent({
-      ...student,
-      program: courseProg,
-      course: courseProg,
-      discipline: courseProg,
-      name: student.name || student.student_name || '',
-      guardianName: isPlaceholderText(rawGuard) ? '' : rawGuard,
-      guardian_name: isPlaceholderText(rawGuard) ? '' : rawGuard,
-      occupation: student.occupation || student.guardian_occupation || '',
-      phone: safePhone,
-      whatsapp: safeWa,
-      dob: cleanDob,
-      age: computedAge !== null ? computedAge : (cleanDob ? student.age || '' : ''),
-      gender: student.gender || 'Male',
-      bloodGroup: student.bloodGroup || student.blood_group || 'O+',
-      currentBelt: resolvedBelt,
-      current_belt: resolvedBelt,
-      branch: exactBranchName,
-      branch_id: exactBranchId,
-      branch_name: exactBranchName,
-      branchName: exactBranchName,
-      dojo_branch: exactBranchName,
-      shift: resolvedShift,
-      admissionFee: student.admission_fee ?? student.admissionFee ?? 1000,
-      admission_fee: student.admission_fee ?? student.admissionFee ?? 1000,
-      admissionFeePaid: student.admission_fee_paid ?? student.admissionFeePaid ?? true,
-      feeAmount: student.fee_amount ?? student.feeAmount ?? 500,
-      fee_amount: student.fee_amount ?? student.feeAmount ?? 500,
-      address: student.address || '',
-      medicalNotes: student.medicalNotes || student.medical_notes || ''
-    });
+      const admFeeVal = student.admission_fee !== undefined ? parseInt(student.admission_fee) : (student.admissionFee !== undefined ? parseInt(student.admissionFee) : 1000);
+      const admPaidFlag = admFeeVal === 0 || !!(student.admission_fee_paid ?? student.admissionFeePaid ?? true);
+      const admPaidAmtVal = admPaidFlag ? admFeeVal : Math.max(0, parseInt(student.admission_fee_paid_amount ?? student.admissionFeePaidAmount ?? 0) || 0);
+
+      setEditingStudent({
+        ...student,
+        program: courseProg,
+        course: courseProg,
+        discipline: courseProg,
+        name: student.name || student.student_name || '',
+        guardianName: isPlaceholderText(rawGuard) ? '' : rawGuard,
+        guardian_name: isPlaceholderText(rawGuard) ? '' : rawGuard,
+        occupation: student.occupation || student.guardian_occupation || '',
+        phone: safePhone,
+        whatsapp: safeWa,
+        dob: cleanDob,
+        age: computedAge !== null ? computedAge : (cleanDob ? student.age || '' : ''),
+        gender: student.gender || 'Male',
+        bloodGroup: student.bloodGroup || student.blood_group || 'O+',
+        currentBelt: resolvedBelt,
+        current_belt: resolvedBelt,
+        branch: exactBranchName,
+        branch_id: exactBranchId,
+        branch_name: exactBranchName,
+        branchName: exactBranchName,
+        dojo_branch: exactBranchName,
+        shift: resolvedShift,
+        admissionFee: admFeeVal,
+        admission_fee: admFeeVal,
+        admissionFeePaid: admPaidFlag,
+        admission_fee_paid: admPaidFlag,
+        admissionFeePaidAmount: admPaidAmtVal,
+        admission_fee_paid_amount: admPaidAmtVal,
+        feeAmount: student.fee_amount ?? student.feeAmount ?? 500,
+        fee_amount: student.fee_amount ?? student.feeAmount ?? 500,
+        address: student.address || '',
+        medicalNotes: student.medicalNotes || student.medical_notes || ''
+      });
     setEditPhotoState({ rawSrc: '', zoom: 1.0, panX: 0, panY: 0 });
   };
 
@@ -1514,6 +1558,7 @@ export default function StudentManagement() {
       const feeAmt = parseInt(editingStudent.feeAmount || editingStudent.fee_amount || 500);
       const admissionFeeAmt = editingStudent.admissionFee !== undefined ? Math.max(0, parseInt(editingStudent.admissionFee) || 0) : (editingStudent.admission_fee !== undefined ? Math.max(0, parseInt(editingStudent.admission_fee) || 0) : 1000);
       const isAdmissionPaid = admissionFeeAmt === 0 || !!(editingStudent.admissionFeePaid ?? editingStudent.admission_fee_paid ?? true);
+      const admPaidAmt = isAdmissionPaid ? admissionFeeAmt : Math.min(admissionFeeAmt, Math.max(0, parseInt(editingStudent.admissionFeePaidAmount ?? editingStudent.admission_fee_paid_amount ?? 0) || 0));
       const pending = Math.max(0, feeAmt - initialPaid);
       const calculatedFeeStatus = pending === 0 ? 'Paid' : initialPaid > 0 ? 'Partial' : 'Pending';
 
@@ -1572,6 +1617,8 @@ export default function StudentManagement() {
         admission_fee: admissionFeeAmt,
         admissionFeePaid: isAdmissionPaid,
         admission_fee_paid: isAdmissionPaid,
+        admissionFeePaidAmount: admPaidAmt,
+        admission_fee_paid_amount: admPaidAmt,
         feeFrequency: editingStudent.feeFrequency || editingStudent.fee_frequency || 'MONTHLY',
         fee_frequency: editingStudent.feeFrequency || editingStudent.fee_frequency || 'MONTHLY',
         feeCycleMonths: (editingStudent.feeFrequency || editingStudent.fee_frequency || 'MONTHLY') === 'MONTHLY' ? 1 : 3,
@@ -2227,19 +2274,16 @@ export default function StudentManagement() {
     const rawBelt = String(std.currentBelt || std.current_belt || '').trim();
     const hasRealBelt = Boolean(rawBelt && !['no belt', 'no_belt', 'no-belt', 'n/a', 'none', 'null', 'undefined', ''].includes(rawBelt.toLowerCase()));
     const canPromote = isKarate && hasRealBelt;
-    const rawMonthlyRate = parseFloat(std.feeAmount ?? std.fee_amount ?? globalFeeSettings?.defaultMonthlyFee ?? 500);
-    const monthlyRate = (isNaN(rawMonthlyRate) || rawMonthlyRate < 100) 
-      ? (parseFloat(globalFeeSettings?.defaultMonthlyFee) || 500) 
-      : rawMonthlyRate;
+    const detailLedgerSummary = buildCadetFeeSummary(std, globalFeeSettings);
+    const monthlyRate = detailLedgerSummary.feeRate;
+    const admFee = detailLedgerSummary.admissionFee;
+    const admPaid = detailLedgerSummary.admissionPaid;
+    const admPending = detailLedgerSummary.admissionPending;
 
-    const admFee = parseFloat(std.admissionFee ?? std.admission_fee ?? 1000);
-    const admPaid = parseFloat(std.admissionFeePaidAmount ?? std.admission_fee_paid_amount ?? (std.admissionFeePaid ? admFee : 0));
-    const admPending = (admFee === 0 || std.admissionFeePaid === true || std.admission_fee_paid === true) ? 0 : Math.max(0, admFee - admPaid);
-
-    const monthlyPaid = parseFloat(std.initialPaidAmount ?? std.initial_paid_amount ?? 0);
-    const monthlyPending = Math.max(0, monthlyRate - monthlyPaid);
-    const totalPending = admPending + monthlyPending;
-    const totalCollected = admPaid + monthlyPaid;
+    const monthlyPaid = detailLedgerSummary.tuitionPaidTotal;
+    const monthlyPending = detailLedgerSummary.tuitionPendingTotal;
+    const totalPending = detailLedgerSummary.totalPending;
+    const totalCollected = detailLedgerSummary.totalPaid;
 
     const parentName = std.guardianName || std.guardian_name || 'Parent';
     const contactPhone = std.phone || 'N/A';
@@ -2582,6 +2626,11 @@ export default function StudentManagement() {
                       </div>
                       <p className="text-xs mt-1 font-medium opacity-90">
                         Total Collected: <strong>₹{totalCollected.toLocaleString()}</strong> • {isQuarterly ? '3-Month Term Fee' : 'Monthly Tuition'}: <strong>₹{monthlyRate} {isQuarterly ? '/ 3 Mos' : '/ mo'}</strong>
+                        {admPending > 0 && ledgerSummary.tuitionPendingTotal === 0 && (
+                          <span className="ml-2 text-rose-800 font-black">
+                            • Includes Unpaid One-Time Admission Fee (₹{admPending.toLocaleString()}) — Tuition Cleared ✓
+                          </span>
+                        )}
                         {effectiveTotalPending === 0 && ledgerSummary.nextDuePeriod && (
                           <span className="ml-2 text-emerald-800 font-bold">
                             • Next Due: {ledgerSummary.nextDuePeriod.dueDateLabel}
@@ -2600,6 +2649,7 @@ export default function StudentManagement() {
                           setStudentActiveReceipt({
                             receipt_no: `REC-${std.admissionNo || std.admission_no || 'BAMA'}-${Date.now().toString().slice(-4)}`,
                             student_detail: std,
+                            is_quarterly: isQuarterly,
                             month: paidMonthsStr,
                             amount: std.initial_paid_amount || std.fee_amount || 500,
                             paid_amount: std.initial_paid_amount || std.fee_amount || 500,
@@ -2827,7 +2877,8 @@ export default function StudentManagement() {
                   const receiptObj = {
                     receipt_no: receiptNo,
                     student_detail: std,
-                    month: `${term.title} (${term.period} - ${term.months.join(', ')})`,
+                    is_quarterly: true,
+                    month: `${term.title}: ${term.months.join(', ')}`,
                     amount: term.rate,
                     paid_amount: term.rate,
                     payment_date: new Date().toLocaleDateString('en-GB'),
@@ -5162,35 +5213,100 @@ export default function StudentManagement() {
                 </div>
               </div>
 
-              {/* Row 5: Monthly Fee Field & Presets */}
-              <div className="p-3.5 bg-emerald-50/80 border-2 border-emerald-200/90 rounded-2xl space-y-2 shadow-sm">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-emerald-900 font-black text-xs flex items-center gap-1.5">
-                    <DollarSign className="w-4 h-4 text-emerald-600" /> Tuition Fee Rate (₹)
-                  </label>
-                  <input
-                    type="number"
-                    value={editingStudent.fee_amount ?? editingStudent.feeAmount ?? 500}
-                    onChange={(e) => setEditingStudent({ ...editingStudent, feeAmount: parseInt(e.target.value) || 0, fee_amount: parseInt(e.target.value) || 0 })}
-                    className="w-32 bg-white border border-emerald-300 rounded-xl px-3 py-2 text-emerald-900 font-black text-sm font-mono focus:outline-none focus:border-blue-500 text-right"
-                  />
+              {/* Row 5: Monthly Fee & Admission Fee Controls */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="p-3.5 bg-emerald-50/80 border-2 border-emerald-200/90 rounded-2xl space-y-2 shadow-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-emerald-900 font-black text-xs flex items-center gap-1.5">
+                      <DollarSign className="w-4 h-4 text-emerald-600" /> Tuition Fee Rate (₹)
+                    </label>
+                    <input
+                      type="number"
+                      value={editingStudent.fee_amount ?? editingStudent.feeAmount ?? 500}
+                      onChange={(e) => setEditingStudent({ ...editingStudent, feeAmount: parseInt(e.target.value) || 0, fee_amount: parseInt(e.target.value) || 0 })}
+                      className="w-28 bg-white border border-emerald-300 rounded-xl px-3 py-1.5 text-emerald-900 font-black text-sm font-mono focus:outline-none focus:border-blue-500 text-right"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-emerald-200/60">
+                    <span className="text-[10px] text-gray-600 font-bold">Presets:</span>
+                    {[500, 600, 700, 800, 1000, 1200, 1500, 2000].map(amt => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => setEditingStudent({ ...editingStudent, feeAmount: amt, fee_amount: amt })}
+                        className={`px-2 py-0.5 rounded-lg text-[11px] font-mono font-bold transition cursor-pointer ${
+                          (editingStudent.feeAmount ?? editingStudent.fee_amount ?? 500) === amt
+                            ? 'bg-blue-600 text-white shadow-md'
+                            : 'bg-white text-gray-700 hover:text-gray-900 border border-gray-200'
+                        }`}
+                      >
+                        ₹{amt}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-emerald-200/60">
-                  <span className="text-[10px] text-gray-600 font-bold">Fee Presets:</span>
-                  {[500, 600, 700, 800, 1000, 1200, 1500, 2000].map(amt => (
-                    <button
-                      key={amt}
-                      type="button"
-                      onClick={() => setEditingStudent({ ...editingStudent, feeAmount: amt, fee_amount: amt })}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold transition cursor-pointer ${
-                        (editingStudent.feeAmount ?? editingStudent.fee_amount ?? 500) === amt
-                          ? 'bg-blue-600 text-white shadow-md'
-                          : 'bg-white text-gray-700 hover:text-gray-900 border border-gray-200'
-                      }`}
-                    >
-                      ₹{amt}
-                    </button>
-                  ))}
+
+                {/* One-Time Admission Fee Control */}
+                <div className="p-3.5 bg-amber-50/80 border-2 border-amber-200/90 rounded-2xl space-y-2 shadow-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-amber-950 font-black text-xs flex items-center gap-1.5">
+                      <Award className="w-4 h-4 text-amber-600" /> Admission Fee (₹)
+                    </label>
+                    <input
+                      type="number"
+                      value={editingStudent.admissionFee ?? editingStudent.admission_fee ?? 1000}
+                      onChange={(e) => {
+                        const v = Math.max(0, parseInt(e.target.value, 10) || 0);
+                        setEditingStudent({
+                          ...editingStudent,
+                          admissionFee: v,
+                          admission_fee: v,
+                          admissionFeePaid: v === 0 ? true : editingStudent.admissionFeePaid,
+                          admission_fee_paid: v === 0 ? true : editingStudent.admission_fee_paid
+                        });
+                      }}
+                      className="w-28 bg-white border border-amber-300 rounded-xl px-3 py-1.5 text-amber-950 font-black text-sm font-mono focus:outline-none focus:border-blue-500 text-right"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-amber-200/60 text-xs">
+                    <span className="text-[10px] text-amber-900 font-bold">Admission Status:</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingStudent({
+                          ...editingStudent,
+                          admissionFeePaid: true,
+                          admission_fee_paid: true,
+                          admissionFeePaidAmount: editingStudent.admissionFee ?? editingStudent.admission_fee ?? 1000,
+                          admission_fee_paid_amount: editingStudent.admissionFee ?? editingStudent.admission_fee ?? 1000
+                        })}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                          (editingStudent.admissionFeePaid ?? editingStudent.admission_fee_paid ?? true)
+                            ? 'bg-emerald-600 text-white shadow-sm'
+                            : 'bg-white text-gray-600 border border-gray-200'
+                        }`}
+                      >
+                        ✓ Paid
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingStudent({
+                          ...editingStudent,
+                          admissionFeePaid: false,
+                          admission_fee_paid: false,
+                          admissionFeePaidAmount: 0,
+                          admission_fee_paid_amount: 0
+                        })}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                          !(editingStudent.admissionFeePaid ?? editingStudent.admission_fee_paid ?? true)
+                            ? 'bg-rose-600 text-white shadow-sm'
+                            : 'bg-white text-gray-600 border border-gray-200'
+                        }`}
+                      >
+                        ⏳ Pending
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
 

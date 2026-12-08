@@ -11,7 +11,16 @@ export default function CadetFeeReceiptPrint({ receipt }) {
   const shiftBatch = receipt.shift || student.shift || 'Regular Batch';
   const receiptNo = receipt.receipt_no || `REC-${admissionNo}-01`;
   const paidAmount = receipt.amount ?? receipt.paid_amount ?? 0;
-  const clearedPeriod = receipt.month || `${receipt.billing_month || 'Current Month'} ${receipt.year || 2026}`;
+  const rawPeriod = receipt.month || `${receipt.billing_month || 'Current Month'} ${receipt.year || new Date().getFullYear()}`;
+  // Strip redundant range duplication e.g. "Term 1 (September – November 2026 - September 2026, October 2026, November 2026)"
+  const clearedPeriod = String(rawPeriod).replace(/^(Term\s*\d+)\s*\([^)]*?-\s*([^)]+)\)$/i, '$1: $2');
+  const isQuarterlyPlan = Boolean(
+    receipt.is_quarterly ||
+    String(student.fee_frequency || student.feeFrequency || '').toUpperCase() === 'QUARTERLY' ||
+    String(student.billing_plan || student.billingPlan || '').toUpperCase() === 'SCHOOL_BATCH' ||
+    String(shiftBatch).toLowerCase().includes('school') ||
+    /term\s*\d+/i.test(clearedPeriod)
+  );
   const currentDate = new Date().toLocaleDateString('en-IN', {
     day: '2-digit',
     month: 'short',
@@ -20,7 +29,7 @@ export default function CadetFeeReceiptPrint({ receipt }) {
 
   return (
     <div
-      className="bg-white text-black p-6 sm:p-8 max-w-[210mm] mx-auto font-sans leading-tight border-2 border-black shadow-none print:m-0 print:p-6 print:border-black print:max-w-full"
+      className="bg-white text-black p-5 sm:p-8 w-full max-w-[210mm] mx-auto font-sans leading-tight border-2 border-black shadow-none print:m-0 print:p-6 print:border-black print:max-w-full overflow-hidden"
       style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}
     >
       {/* Academy Header & Crests */}
@@ -90,14 +99,14 @@ export default function CadetFeeReceiptPrint({ receipt }) {
           <div>
             <span className="text-gray-500 text-[10px] block">Billing Plan</span>
             <strong className="text-xs font-bold text-gray-800">
-              {receipt.is_quarterly ? 'School Batch (3-Month Term Plan)' : 'Regular Dojo (Monthly Plan)'}
+              {isQuarterlyPlan ? 'School Batch (3-Month Term Plan)' : 'Regular Dojo (Monthly Plan)'}
             </strong>
           </div>
         </div>
       </div>
 
       {/* Payment Details Table */}
-      <table className="w-full border-collapse border-2 border-black text-xs mb-4">
+      <table className="w-full table-fixed border-collapse border-2 border-black text-xs mb-4">
         <thead>
           <tr className="bg-gray-100 font-bold border-b-2 border-black">
             <th className="border border-black p-2 text-left w-2/3">Fee Description</th>
@@ -106,17 +115,19 @@ export default function CadetFeeReceiptPrint({ receipt }) {
         </thead>
         <tbody>
           <tr>
-            <td className="border border-black p-2.5">
+            <td className="border border-black p-2.5 break-words">
               <div className="font-bold">Karate Tuition Training Fee</div>
-              <div className="text-[10px] text-gray-600">Cleared Billing Period: <strong className="text-gray-900 font-mono">{clearedPeriod}</strong></div>
+              <div className="text-[10px] text-gray-600 mt-0.5 break-words">
+                Cleared Billing Period: <strong className="text-gray-900 font-mono">{clearedPeriod}</strong>
+              </div>
             </td>
-            <td className="border border-black p-2.5 text-right font-mono font-bold text-sm">
+            <td className="border border-black p-2.5 text-right font-mono font-bold text-sm whitespace-nowrap">
               ₹{Number(paidAmount).toFixed(2)}
             </td>
           </tr>
           <tr className="bg-gray-50 font-bold">
             <td className="border border-black p-2 text-right">TOTAL PAID:</td>
-            <td className="border border-black p-2 text-right font-mono text-base font-black text-gray-900">
+            <td className="border border-black p-2 text-right font-mono text-base font-black text-gray-900 whitespace-nowrap">
               ₹{Number(paidAmount).toFixed(2)}
             </td>
           </tr>
