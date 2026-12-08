@@ -12,6 +12,13 @@ export default function WhatsAppManagement() {
     if (activeBranch && activeBranch !== 'ALL' && activeBranch !== 'All') return activeBranch;
     return 'ALL';
   });
+  const selectedBranchRef = React.useRef(selectedBranch);
+  const hasInitializedSelectionRef = React.useRef(false);
+
+  useEffect(() => {
+    selectedBranchRef.current = selectedBranch;
+  }, [selectedBranch]);
+
   const [branchesList, setBranchesList] = useState(() => {
     try {
       const saved = localStorage.getItem('bama_custom_branches');
@@ -29,20 +36,37 @@ export default function WhatsAppManagement() {
     });
   }, []);
 
+  const getBranchScopedCadets = (allStudents, branchVal) => {
+    const instrMode = user?.role === 'INSTRUCTOR';
+    if (branchVal && branchVal !== 'ALL') {
+      return (allStudents || []).filter(s => isStudentInBranch(s, branchVal, branchesList));
+    }
+    if (instrMode) {
+      const instructorBranch = user?.branch || 'Chungam Branch';
+      return (allStudents || []).filter(s => isStudentInBranch(s, instructorBranch, branchesList));
+    }
+    return allStudents || [];
+  };
+
   const handleBranchChange = (branchVal) => {
     setSelectedBranch(branchVal);
-    if (branchVal === 'ALL') {
-      setSelectedStudentIds(students.map(s => s.id));
-    } else {
-      const branchCadets = students.filter(s => isStudentInBranch(s, branchVal, branchesList));
-      setSelectedStudentIds(branchCadets.map(s => s.id));
-    }
+    selectedBranchRef.current = branchVal;
+    const branchCadets = getBranchScopedCadets(students, branchVal);
+    setSelectedStudentIds(branchCadets.map(s => s.id));
+    setQueueIndex(0);
+    setSentStudentIds([]);
   };
+
   const [students, setStudents] = useState([]);
-  const [selectedTemplate, setSelectedTemplate] = useState(WHATSAPP_TEMPLATES[0]);
+  const [selectedTemplate, setSelectedTemplate] = useState(WHATSAPP_TEMPLATES[1] || WHATSAPP_TEMPLATES[0]);
   const [selectedStudentIds, setSelectedStudentIds] = useState([]);
   const [cadetSearch, setCadetSearch] = useState('');
-  const [customMessage, setCustomMessage] = useState('');
+  const [isCustomEdited, setIsCustomEdited] = useState(false);
+  const [customMessage, setCustomMessage] = useState(() => {
+    const initialTpl = WHATSAPP_TEMPLATES[1] || WHATSAPP_TEMPLATES[0];
+    const feeDueLabel = `${formatOrdinalDay(getGlobalFeeSettings()?.feeDueDay ?? DEFAULT_FEE_DUE_DAY)} of this month`;
+    return (initialTpl?.body || '').replaceAll('{DUE_DATE}', feeDueLabel);
+  });
   const [activeChannel, setActiveChannel] = useState(getPreferredWhatsAppChannel);
 
   // Bulk WhatsApp Queue State
@@ -93,7 +117,15 @@ export default function WhatsAppManagement() {
       fetchStudents().then(data => {
         if (data && data.length > 0) {
           setStudents(data);
-          setSelectedStudentIds(data.map(s => s.id));
+          const scoped = getBranchScopedCadets(data, selectedBranchRef.current);
+          const scopedIds = new Set(scoped.map(s => s.id));
+          if (!hasInitializedSelectionRef.current) {
+            hasInitializedSelectionRef.current = true;
+            setSelectedStudentIds(Array.from(scopedIds));
+          } else {
+            // Preserve user's active branch/checkbox selection even when background sync triggers bama_data_updated
+            setSelectedStudentIds(prev => prev.filter(id => scopedIds.has(id)));
+          }
         } else {
           setStudents([]);
           setSelectedStudentIds([]);
@@ -108,35 +140,6 @@ export default function WhatsAppManagement() {
       window.removeEventListener('storage', loadWhatsAppCadets);
     };
   }, []);
-
-  const firstSelectedStudent = students.find(s => selectedStudentIds.includes(s.id)) || students[0] || {};
-
-  // Update preview when template, selected student, or branch changes
-  useEffect(() => {
-    if (!selectedTemplate) return;
-    let body = selectedTemplate.body;
-    const std = firstSelectedStudent || {};
-    const branchToUse = selectedBranch !== 'ALL' ? selectedBranch : (std.branch?.name || (typeof std.branch === 'object' ? std.branch?.name : std.branch) || 'BAMA Dojo');
-
-    body = body.replace('{STUDENT_NAME}', std.name || 'Cadet');
-    body = body.replace('{GUARDIAN_NAME}', std.guardianName || std.guardian_name || 'Parent');
-    body = body.replace('{AMOUNT}', std.feeAmount || '1500');
-    body = body.replace('{BRANCH_NAME}', branchToUse);
-    body = body.replace('{DATE}', new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }));
-    body = body.replace('{RECEIPT_NO}', 'REC-2026-042');
-    body = body.replace('{EXAM_DATE}', 'Upcoming Sunday');
-    body = body.replace('{VENUE}', branchToUse);
-    body = body.replace('{FEE}', '800');
-    body = body.replace('{EVENT_TITLE}', 'Quarterly Belt Exam & Camp');
-    body = body.replace('{TIME}', '8:00 AM');
-    body = body.replace('{NEXT_BELT}', 'Yellow Belt');
-    const feeDueLabel = `${formatOrdinalDay(getGlobalFeeSettings()?.feeDueDay ?? DEFAULT_FEE_DUE_DAY)} of this month`;
-    body = body.replace('{DUE_DATE}', feeDueLabel);
-    body = body.replace('{REASON}', 'scheduled maintenance / public holiday');
-    body = body.replace('{RESUME_DATE}', 'next regular training class');
-    
-    setCustomMessage(body);
-  }, [selectedTemplate, firstSelectedStudent, selectedBranch]);
 
   // Filtered Cadets for Multi-Select Box with Full Dojo Branch Isolation
   const isInstructor = user?.role === 'INSTRUCTOR';
@@ -159,60 +162,99 @@ export default function WhatsAppManagement() {
     return matchStudentSearch(s, cadetSearch);
   });
 
+  // Always restrict queue STRICTLY to filtered visible cadets so switching schools NEVER leaks all 341 cadets!
+  const selectedStudentsList = filteredCadets.filter(s => selectedStudentIds.includes(s.id));
+  const firstSelectedStudent = selectedStudentsList[0] || filteredCadets[0] || students[0] || {};
+
+  // Render any message (pasted custom text OR template with tags) cleanly for a specific cadet
+  const renderMessageForStudent = (rawText, std = {}) => {
+    if (!rawText) return '';
+    const branchToUse =
+      selectedBranch !== 'ALL'
+        ? selectedBranch
+        : (std.branch_name || std.branchName || std.branch?.name || (typeof std.branch === 'object' ? std.branch?.name : std.branch) || 'BAMA Dojo');
+    const rawParent = String(std.guardianName || std.guardian_name || '').trim();
+    const displayParent =
+      rawParent && !['parent', 'paren', 'guardian'].includes(rawParent.toLowerCase())
+        ? rawParent
+        : 'Parent';
+    const feeDueLabel = `${formatOrdinalDay(getGlobalFeeSettings()?.feeDueDay ?? DEFAULT_FEE_DUE_DAY)} of this month`;
+
+    return String(rawText)
+      .replaceAll('{STUDENT_NAME}', std.name || 'Cadet')
+      .replaceAll('{GUARDIAN_NAME}', displayParent)
+      .replaceAll('{AMOUNT}', std.feeAmount || std.fee_amount || '500')
+      .replaceAll('{BRANCH_NAME}', branchToUse)
+      .replaceAll('{DATE}', new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }))
+      .replaceAll('{RECEIPT_NO}', `REC-${std.admissionNo || std.admission_no || '2026'}`)
+      .replaceAll('{EXAM_DATE}', 'Upcoming Sunday')
+      .replaceAll('{VENUE}', branchToUse)
+      .replaceAll('{FEE}', '800')
+      .replaceAll('{EVENT_TITLE}', 'Quarterly Belt Exam & Camp')
+      .replaceAll('{TIME}', '8:00 AM')
+      .replaceAll('{NEXT_BELT}', 'Yellow Belt')
+      .replaceAll('{DUE_DATE}', feeDueLabel)
+      .replaceAll('{REASON}', 'scheduled maintenance / public holiday')
+      .replaceAll('{RESUME_DATE}', 'next regular training class');
+  };
+
+  const handleSelectTemplate = (tpl) => {
+    setSelectedTemplate(tpl);
+    setIsCustomEdited(false);
+    const feeDueLabel = `${formatOrdinalDay(getGlobalFeeSettings()?.feeDueDay ?? DEFAULT_FEE_DUE_DAY)} of this month`;
+    const nextText = (tpl?.body || '').replaceAll('{DUE_DATE}', feeDueLabel);
+    setCustomMessage(nextText);
+  };
+
   const handleSelectAllToggle = () => {
     const visibleIds = filteredCadets.map(s => s.id);
-    const allSelected = visibleIds.every(id => selectedStudentIds.includes(id));
+    const allSelected = visibleIds.length > 0 && visibleIds.every(id => selectedStudentIds.includes(id));
     if (allSelected) {
       setSelectedStudentIds(selectedStudentIds.filter(id => !visibleIds.includes(id)));
     } else {
-      setSelectedStudentIds(Array.from(new Set([...selectedStudentIds, ...visibleIds])));
+      // Strictly keep selection within current filtered view (prevents leaking unselected branches)
+      setSelectedStudentIds(visibleIds);
     }
   };
 
   const handleToggleStudent = (id) => {
-    if (selectedStudentIds.includes(id)) {
-      setSelectedStudentIds(selectedStudentIds.filter(i => i !== id));
-    } else {
-      setSelectedStudentIds([...selectedStudentIds, id]);
-    }
+    const visibleIdSet = new Set(filteredCadets.map(s => s.id));
+    setSelectedStudentIds(prev => {
+      const scopedPrev = prev.filter(item => visibleIdSet.has(item));
+      return scopedPrev.includes(id)
+        ? scopedPrev.filter(i => i !== id)
+        : [...scopedPrev, id];
+    });
   };
-
-  const selectedStudentsList = students.filter(s => selectedStudentIds.includes(s.id));
 
   // Open Bulk Modal
   const handleOpenBulkModal = () => {
+    if (!customMessage || !customMessage.trim()) {
+      alert('⚠️ Please type or paste a message in the message box before sending.');
+      return;
+    }
+    if (selectedStudentsList.length === 0) {
+      alert('⚠️ Please select at least one cadet / parent.');
+      return;
+    }
     setQueueIndex(0);
     setSentStudentIds([]);
     setShowBulkQueueModal(true);
   };
 
   const sendIndividualWhatsApp = (std, channelOverride) => {
+    if (!customMessage || !customMessage.trim()) {
+      alert('⚠️ Please type or paste a message in the message box before sending.');
+      return;
+    }
     const recipient = resolveStudentWhatsAppRecipient(std);
     if (!recipient.ok) {
       alert(recipient.message);
       return;
     }
 
-    const branchToUse = selectedBranch !== 'ALL' ? selectedBranch : (std.branch?.name || (typeof std.branch === 'object' ? std.branch?.name : std.branch) || 'BAMA Dojo');
-    let body = selectedTemplate.body;
-    body = body.replace('{STUDENT_NAME}', std.name || 'Cadet');
-    const rawParent = String(std.guardianName || std.guardian_name || '').trim();
-    const displayParent = rawParent && !['parent', 'paren', 'guardian'].includes(rawParent.toLowerCase()) ? rawParent : 'Parent';
-    body = body.replace('{GUARDIAN_NAME}', displayParent);
-    body = body.replace('{AMOUNT}', std.feeAmount || '1500');
-    body = body.replace('{BRANCH_NAME}', branchToUse);
-    body = body.replace('{DATE}', new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }));
-    body = body.replace('{RECEIPT_NO}', 'REC-2026-042');
-    body = body.replace('{EXAM_DATE}', 'Upcoming Sunday');
-    body = body.replace('{VENUE}', branchToUse);
-    body = body.replace('{FEE}', '800');
-    body = body.replace('{EVENT_TITLE}', 'Quarterly Belt Exam & Camp');
-    body = body.replace('{TIME}', '8:00 AM');
-    body = body.replace('{NEXT_BELT}', 'Yellow Belt');
-    const feeDueLabel = `${formatOrdinalDay(getGlobalFeeSettings()?.feeDueDay ?? DEFAULT_FEE_DUE_DAY)} of this month`;
-    body = body.replace('{DUE_DATE}', feeDueLabel);
-    body = body.replace('{REASON}', 'scheduled maintenance / public holiday');
-    body = body.replace('{RESUME_DATE}', 'next regular training class');
+    // ALWAYS send from `customMessage` (preserving pasted/typed text + personalizing any {TAG} placeholders)
+    const body = renderMessageForStudent(customMessage, std);
 
     setSentStudentIds(prev => Array.from(new Set([...prev, std.id])));
     openWhatsApp({
@@ -225,7 +267,7 @@ export default function WhatsAppManagement() {
       id: `log-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       student: std.name || 'Cadet',
       phone: `+${recipient.phone}`,
-      template: selectedTemplate?.name || 'Custom Message',
+      template: isCustomEdited ? 'Custom / Edited Message' : (selectedTemplate?.name || 'Custom Message'),
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' Today',
       status: 'Delivered'
     };
@@ -250,7 +292,7 @@ export default function WhatsAppManagement() {
               Automated Communications
             </span>
             <span className="px-2 py-0.5 rounded-full text-[9px] font-black bg-amber-50 text-amber-800 border border-amber-200/80 font-mono">
-              Selected: {selectedStudentIds.length} Parents
+              Selected: {selectedStudentsList.length} Parents
             </span>
           </div>
           <h1 className="text-lg font-black text-gray-900 tracking-tight leading-tight mt-1 flex items-center gap-2">
@@ -296,7 +338,7 @@ export default function WhatsAppManagement() {
           </div>
           <div>
             <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider block">SELECTED PARENTS</span>
-            <strong className="text-xl font-black text-emerald-600 leading-none block mt-0.5">{selectedStudentIds.length} Selected</strong>
+            <strong className="text-xl font-black text-emerald-600 leading-none block mt-0.5">{selectedStudentsList.length} Selected</strong>
           </div>
         </div>
 
@@ -347,7 +389,7 @@ export default function WhatsAppManagement() {
               {WHATSAPP_TEMPLATES.map((tpl) => (
                 <button
                   key={tpl.id}
-                  onClick={() => setSelectedTemplate(tpl)}
+                  onClick={() => handleSelectTemplate(tpl)}
                   className={`w-full text-left p-3.5 rounded-2xl text-xs font-bold border transition cursor-pointer ${
                     selectedTemplate?.id === tpl.id
                       ? 'bg-emerald-50 text-emerald-900 border-emerald-300 shadow-sm font-black'
@@ -367,7 +409,7 @@ export default function WhatsAppManagement() {
           <div className="bg-white rounded-3xl p-6 border border-gray-200/90 space-y-4 shadow-xl">
             <div className="flex items-center justify-between w-full">
               <h3 className="text-xs font-black text-gray-900 uppercase tracking-wider flex items-center gap-2">
-                <UserCheck className="w-4 h-4 text-emerald-600" /> 2. Select Cadets / Parents ({selectedStudentIds.length} Selected)
+                <UserCheck className="w-4 h-4 text-emerald-600" /> 2. Select Cadets / Parents ({selectedStudentsList.length} Selected)
               </h3>
               {selectedBranch !== 'ALL' && (
                 <span className="text-[10px] font-black text-red-600 bg-red-50 border border-red-200 px-2.5 py-0.5 rounded-full uppercase shadow-xs">
@@ -434,7 +476,7 @@ export default function WhatsAppManagement() {
                 )}
                 <span>Select All Visible ({filteredCadets.length} Cadets)</span>
               </div>
-              <span className="text-[10px] text-emerald-700 font-mono font-black">{selectedStudentIds.length} Selected</span>
+              <span className="text-[10px] text-emerald-700 font-mono font-black">{selectedStudentsList.length} Selected</span>
             </button>
 
             {/* Scrollable Checkbox Roster */}
@@ -481,34 +523,66 @@ export default function WhatsAppManagement() {
         {/* Right Column: Message Preview & Dispatch Action */}
         <div className="lg:col-span-7 space-y-6">
           <div className="bg-white rounded-3xl p-6 border border-gray-200/90 space-y-4 shadow-xl">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-black text-gray-900 uppercase tracking-wider flex items-center gap-2">
-                <Send className="w-4 h-4 text-emerald-600" /> WhatsApp Message Preview & Dispatch
+                <Send className="w-4 h-4 text-emerald-600" /> WhatsApp Message Editor & Dispatch
               </h3>
-              <span className="text-[10px] font-mono text-emerald-800 font-black bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200 shadow-xs">
-                Template: {selectedTemplate?.name}
-              </span>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedTemplate(WHATSAPP_TEMPLATES[0]);
+                    setCustomMessage('');
+                    setIsCustomEdited(true);
+                  }}
+                  className="text-[10px] font-black text-rose-700 bg-rose-50 hover:bg-rose-100 px-2.5 py-1 rounded-full border border-rose-200 transition cursor-pointer"
+                >
+                  Clear & Paste Own Message
+                </button>
+                <span className="text-[10px] font-mono text-emerald-800 font-black bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200 shadow-xs">
+                  {isCustomEdited ? '✍️ Custom Edited Message' : `Template: ${selectedTemplate?.name}`}
+                </span>
+              </div>
             </div>
 
             <textarea
               rows={7}
+              placeholder="നിങ്ങളുടെ സ്വന്തം മെസ്സേജ് ഇവിടെ ടൈപ്പ് ചെയ്യുകയോ പേസ്റ്റ് (Paste) ചെയ്യുകയോ ചെയ്യാം... (ഉദാ: ബെൽറ്റ് എക്സാം അറിയിപ്പ്)"
               value={customMessage}
-              onChange={(e) => setCustomMessage(e.target.value)}
+              onChange={(e) => {
+                setCustomMessage(e.target.value);
+                setIsCustomEdited(true);
+              }}
               className="w-full bg-gray-50 border border-gray-200 rounded-2xl p-4 text-xs text-gray-900 leading-relaxed font-sans focus:bg-white focus:outline-none focus:border-emerald-500 shadow-sm font-medium"
             />
 
+            {customMessage && customMessage.trim() && (
+              <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-1">
+                <span className="text-[10px] font-black text-emerald-800 uppercase tracking-wider block">
+                  👁️ Exact WhatsApp Preview ({firstSelectedStudent?.name || 'Next Student'}):
+                </span>
+                <p className="text-[11px] text-gray-800 whitespace-pre-wrap leading-relaxed font-medium">
+                  {renderMessageForStudent(customMessage, firstSelectedStudent)}
+                </p>
+              </div>
+            )}
+
             <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-2">
               <p className="text-[11px] text-gray-500 font-medium">
-                Ready to dispatch pre-formatted WhatsApp template to <strong className="text-emerald-700 font-black">{selectedStudentIds.length} selected parents</strong>.
+                Ready to dispatch {isCustomEdited ? 'your custom message' : 'pre-formatted template'} to{' '}
+                <strong className="text-emerald-700 font-black">
+                  {selectedStudentsList.length} selected parents
+                  {selectedBranch !== 'ALL' ? ` (${selectedBranch})` : ''}
+                </strong>.
               </p>
               
               <button
                 onClick={handleOpenBulkModal}
-                disabled={selectedStudentIds.length === 0}
+                disabled={selectedStudentsList.length === 0 || !customMessage?.trim()}
                 className="w-full sm:w-auto px-6 py-3 bg-gradient-to-r from-emerald-600 via-emerald-600 to-green-700 hover:from-emerald-500 hover:to-green-600 text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 transition transform hover:-translate-y-0.5 cursor-pointer disabled:opacity-50"
               >
                 <MessageSquare className="w-4.5 h-4.5" />
-                <span>Send WhatsApp to All ({selectedStudentIds.length})</span>
+                <span>Send WhatsApp to Selected ({selectedStudentsList.length})</span>
               </button>
             </div>
           </div>
@@ -581,7 +655,9 @@ export default function WhatsAppManagement() {
               </div>
               <h3 className="text-xl font-black text-gray-900">Bulk WhatsApp Notifications Dispatcher</h3>
               <p className="text-xs text-gray-500 font-medium">
-                Template: <strong className="text-emerald-800 font-black">{selectedTemplate?.name}</strong> to <strong className="text-gray-900 font-black">{selectedStudentsList.length} selected parents</strong>.
+                Message: <strong className="text-emerald-800 font-black">{isCustomEdited ? 'Custom / Edited Message' : selectedTemplate?.name}</strong> •{' '}
+                {selectedBranch !== 'ALL' && <strong className="text-red-700 font-black">{selectedBranch} • </strong>}
+                <strong className="text-gray-900 font-black">{selectedStudentsList.length} selected parents</strong>.
               </p>
             </div>
 

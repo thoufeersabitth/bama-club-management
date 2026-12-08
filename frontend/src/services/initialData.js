@@ -678,6 +678,12 @@ export const UPCOMING_EVENTS = [];
 
 export const WHATSAPP_TEMPLATES = [
   {
+    id: "tpl-custom-blank",
+    name: "✍️ Custom / Paste Own Message",
+    category: "Custom",
+    body: ""
+  },
+  {
     id: "tpl-fee-due-exact",
     name: "Official Monthly Fee Reminder (Standard)",
     category: "Financial",
