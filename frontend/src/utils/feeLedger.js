@@ -140,7 +140,19 @@ export function resolveStudentFeePlan(student = {}, globalFeeSettings = {}) {
 export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, referenceDate = new Date()) {
   const plan = resolveStudentFeePlan(student, globalFeeSettings);
   const paidMonthsList = normalizeMonthsList(student);
-  const tuitionPaidTotal = Math.max(0, toNumber(student?.initial_paid_amount ?? student?.initialPaidAmount, 0));
+  const rawInitialTuition = Math.max(0, toNumber(student?.initial_paid_amount ?? student?.initialPaidAmount, 0));
+  const rawAdmPaidAmt = Math.max(0, toNumber(student?.admission_fee_paid_amount ?? student?.admissionFeePaidAmount, 0));
+  const admPaidFlag = student?.admission_fee_paid === true || student?.admissionFeePaid === true;
+  const approxPaidTermsAmt = paidMonthsList.length > 0 ? Math.max(1, Math.ceil(paidMonthsList.length / 3)) * plan.feeRate : 0;
+  const unbundledQuarterlyTuition = (
+    admPaidFlag &&
+    rawAdmPaidAmt === 0 &&
+    plan.admissionFee > 0 &&
+    approxPaidTermsAmt > 0 &&
+    rawInitialTuition >= approxPaidTermsAmt + plan.admissionFee
+  )
+    ? (rawInitialTuition - plan.admissionFee)
+    : rawInitialTuition;
   const explicitPending = Math.max(0, toNumber(student?.pending_amount ?? student?.pendingAmount, 0));
   const explicitStatusLow = String(student?.fee_status || student?.feeStatus || '').trim().toLowerCase();
   const feeDueDay = normalizeFeeDueDay(globalFeeSettings?.feeDueDay ?? globalFeeSettings?.fee_due_day ?? DEFAULT_FEE_DUE_DAY);
@@ -178,13 +190,13 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
         const [mn, my] = m.split(' ');
         return matchesPaidMonthLabel(paidMonthsList, mn, Number(my));
       });
-      const coveredByTotal = tuitionPaidTotal >= (t + 1) * plan.feeRate;
+      const coveredByTotal = unbundledQuarterlyTuition >= (t + 1) * plan.feeRate;
       const isPartialTerm = (
         anyMonthInList &&
         explicitStatusLow === 'partial' &&
         explicitPending > 0 &&
-        tuitionPaidTotal < (t + 1) * plan.feeRate &&
-        tuitionPaidTotal > t * plan.feeRate
+        unbundledQuarterlyTuition < (t + 1) * plan.feeRate &&
+        unbundledQuarterlyTuition > t * plan.feeRate
       );
       const isPaid = (anyMonthInList && !isPartialTerm) || coveredByTotal;
       const isDueNow = isBillingPeriodDue(startYear, startMonthIdx, referenceDate, feeDueDay);
@@ -219,6 +231,8 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
     const duePeriods = terms.filter((t) => t.status === 'DUE' || t.status === 'PARTIAL');
     const paidPeriods = terms.filter((t) => t.status === 'PAID');
     const upcomingPeriods = terms.filter((t) => t.status === 'UPCOMING');
+    const ledgerPaidSum = terms.reduce((sum, t) => sum + (t.status === 'PAID' || t.status === 'PARTIAL' ? t.paidAmount : 0), 0);
+    const tuitionPaidTotal = ledgerPaidSum > 0 ? Math.max(unbundledQuarterlyTuition, ledgerPaidSum) : unbundledQuarterlyTuition;
     const tuitionPendingTotal = duePeriods.reduce((sum, t) => sum + t.pendingAmount, 0);
     const totalPaid = plan.admissionPaid + tuitionPaidTotal;
     const totalPending = plan.admissionPending + tuitionPendingTotal;
@@ -335,6 +349,21 @@ export function buildCadetFeeSummary(student = {}, globalFeeSettings = {}, refer
   ) {
     tuitionPendingTotal = explicitPending;
   }
+
+  const ledgerPaidSum = periods.reduce((sum, p) => sum + (p.status === 'PAID' || p.status === 'PARTIAL' ? p.paidAmount : 0), 0);
+  // Avoid double-counting Admission Fee when old records bundled admission inside initial_paid_amount
+  const unbundledMonthlyTuition = (
+    admPaidFlag &&
+    rawAdmPaidAmt === 0 &&
+    plan.admissionFee > 0 &&
+    ledgerPaidSum > 0 &&
+    rawInitialTuition >= ledgerPaidSum + plan.admissionFee
+  )
+    ? (rawInitialTuition - plan.admissionFee)
+    : rawInitialTuition;
+  const tuitionPaidTotal = ledgerPaidSum > 0
+    ? Math.max(unbundledMonthlyTuition, ledgerPaidSum)
+    : unbundledMonthlyTuition;
 
   const totalPaid = plan.admissionPaid + tuitionPaidTotal;
   const totalPending = plan.admissionPending + tuitionPendingTotal;

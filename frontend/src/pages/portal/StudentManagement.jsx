@@ -2290,6 +2290,22 @@ export default function StudentManagement() {
     const cleanPhone = (std.whatsapp || std.phone || '').replace(/[^0-9]/g, '');
 
     const sendWhatsAppStatement = () => {
+      const isQuarterlyStmt = detailLedgerSummary.isQuarterly;
+      const formatStmtPeriod = (p) => {
+        if (isQuarterlyStmt) {
+          return `${p.label} (${Array.isArray(p.months) && p.months.length > 0 ? p.months.join(', ') : p.period})`;
+        }
+        return p.label;
+      };
+      const clearedLabels = (detailLedgerSummary.paidPeriods || []).map(formatStmtPeriod);
+      const dueLabels = (detailLedgerSummary.duePeriods || []).map((p) => (
+        `${formatStmtPeriod(p)} (₹${p.pendingAmount})`
+      ));
+      const pendingSummaryTags = [
+        ...(detailLedgerSummary.duePeriods || []).map(formatStmtPeriod),
+        ...(admPending > 0 ? [`Admission Fee ₹${admPending}`] : []),
+      ];
+
       const text = 
         `🥋 *BRAVE ACADEMY OF MARTIAL ARTS (B.A.M.A.)*\n\n` +
         `📌 *OFFICIAL CADET 360° STATEMENT & FEE SUMMARY*\n` +
@@ -2297,17 +2313,20 @@ export default function StudentManagement() {
         `Admission No: *${std.admissionNo || std.admission_no}*\n` +
         `Rank: *${std.currentBelt || std.current_belt || 'White Belt'}*\n` +
         `Branch Dojo: *${std.branch_name || std.branch || 'Pulikkal Head Office'}*\n` +
-        `Shift: *${std.shift || 'Evening Batch'}*\n\n` +
+        `Shift: *${std.shift || 'Evening Batch'}*\n` +
+        `Billing Plan: *${isQuarterlyStmt ? 'School Batch (3-Month Term Plan)' : 'Regular Dojo (Monthly Plan)'}*\n\n` +
         `📋 *FINANCIAL DUES BREAKDOWN:*\n` +
         (admFee === 0 
           ? `• Admission Fee: *🎁 FREE / WAIVED (₹0)*\n` 
           : `• Admission Fee: *₹${admFee}* (Paid: *₹${admPaid}*, Pending: *₹${admPending}*)\n`) +
-        `• Monthly Tuition Fee: *₹${monthlyRate}* (Paid: *₹${monthlyPaid}*, Pending: *₹${monthlyPending}*)\n` +
+        `• ${isQuarterlyStmt ? 'School Batch Term Fee' : 'Monthly Tuition Fee'}: *₹${monthlyRate}${isQuarterlyStmt ? ' / 3 Mos' : ' / Mo'}* (Paid: *₹${monthlyPaid}*, Pending: *₹${monthlyPending}*)\n` +
+        (clearedLabels.length > 0 ? `• ✅ Cleared ${isQuarterlyStmt ? 'Terms' : 'Months'}: *${clearedLabels.join(', ')}*\n` : '') +
+        (dueLabels.length > 0 ? `• ⚠️ Pending / Overdue: *${dueLabels.join(', ')}*\n` : '') +
         `-----------------------------------\n` +
         `💰 *TOTAL OUTSTANDING BALANCE: ₹${totalPending}*\n\n` +
         (totalPending === 0 
           ? `✅ All dues are 100% cleared! Thank you. OSS 🥋` 
-          : `Dear Parent (${parentName}), kindly clear the pending dues of ₹${totalPending} at the academy office or via GooglePay to +91 95440 85442. OSS 🥋`);
+          : `Dear Parent (${parentName}), kindly clear the pending dues of ₹${totalPending}${pendingSummaryTags.length > 0 ? ` (${pendingSummaryTags.join(', ')})` : ''} at the academy office or via GooglePay to +91 95440 85442. OSS 🥋`);
 
       openWhatsApp({
         phone: cleanPhone || contactPhone,
@@ -2651,8 +2670,8 @@ export default function StudentManagement() {
                             student_detail: std,
                             is_quarterly: isQuarterly,
                             month: paidMonthsStr,
-                            amount: std.initial_paid_amount || std.fee_amount || 500,
-                            paid_amount: std.initial_paid_amount || std.fee_amount || 500,
+                            amount: ledgerSummary.tuitionPaidTotal || std.fee_amount || 500,
+                            paid_amount: ledgerSummary.tuitionPaidTotal || std.fee_amount || 500,
                             payment_date: new Date().toLocaleDateString('en-GB'),
                             cleared_months: Array.isArray(std.paid_months) ? std.paid_months : ['September 2026'],
                             parent_phone: cleanPhone || contactPhone,
