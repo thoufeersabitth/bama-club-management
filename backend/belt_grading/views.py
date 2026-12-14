@@ -1,6 +1,8 @@
 import random
+from datetime import date, datetime
 from decimal import Decimal
-from django.db import models
+from django.db import models, transaction
+from django.utils import timezone
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -180,37 +182,50 @@ class GradingRegistrationViewSet(viewsets.ModelViewSet):
         target_belt = data.get('target_belt') or data.get('current_belt') or 'Yellow Belt'
         data['form_type'] = get_exam_form_type(target_belt)
 
-        # Check exam schedule fee if linked
+        # Check exam schedule fee if linked; otherwise attach to the currently Active schedule if one exists
         exam_id = data.get('exam_schedule') or data.get('exam')
+        exam = None
         if exam_id:
             try:
                 exam = ExamSchedule.objects.get(id=exam_id)
-                data['exam_schedule'] = str(exam.id)
-                if not data.get('applied_fee'):
-                    data['applied_fee'] = str(exam.exam_fee)
-                if not data.get('exam_fee'):
-                    data['exam_fee'] = str(exam.exam_fee)
             except Exception:
-                pass
+                exam = None
+        if not exam:
+            exam = ExamSchedule.objects.filter(status__iexact='Active').order_by('-created_at').first()
+        if exam:
+            exam_id = str(exam.id)
+            data['exam_schedule'] = exam_id
+            if not data.get('applied_fee'):
+                data['applied_fee'] = str(exam.exam_fee)
+            if not data.get('exam_fee'):
+                data['exam_fee'] = str(exam.exam_fee)
 
         if not data.get('applied_fee'):
             data['applied_fee'] = data.get('exam_fee', '1000.00')
 
         if not data.get('registration_no'):
-            rand_num = random.randint(1000, 9999)
-            data['registration_no'] = f"EXAM-2026-{rand_num}"
-            
+            for _ in range(10):
+                candidate_no = f"EXAM-2026-{random.randint(1000, 9999)}"
+                if not GradingRegistration.objects.filter(registration_no=candidate_no).exists():
+                    data['registration_no'] = candidate_no
+                    break
+            else:
+                data['registration_no'] = f"EXAM-{timezone.now().strftime('%m%d%H%M%S')}"
+
         if not data.get('qr_code'):
             data['qr_code'] = f"BAMA-EXAM-QR-{data['registration_no']}"
-            
-        # Prevent duplicate submissions for the same student (auto-update existing registration)
+
+        # Prevent duplicate submissions only within the same active (non-archived) batch
+        active_qs = GradingRegistration.objects.exclude(registration_status__iexact='Archived')
+        if exam_id:
+            active_qs = active_qs.filter(exam_schedule_id=exam_id)
         existing_reg = None
         if st_obj:
-            existing_reg = GradingRegistration.objects.filter(student=st_obj).first()
+            existing_reg = active_qs.filter(student=st_obj).first()
         if not existing_reg and data.get('admission_no'):
-            existing_reg = GradingRegistration.objects.filter(admission_no__iexact=str(data.get('admission_no')).strip()).first()
+            existing_reg = active_qs.filter(admission_no__iexact=str(data.get('admission_no')).strip()).first()
         if not existing_reg and data.get('student_name') and data.get('phone'):
-            existing_reg = GradingRegistration.objects.filter(
+            existing_reg = active_qs.filter(
                 student_name__iexact=str(data.get('student_name')).strip(),
                 phone__iexact=str(data.get('phone')).strip()
             ).first()
@@ -263,31 +278,42 @@ class GradingRegistrationViewSet(viewsets.ModelViewSet):
         exam = None
         if exam_id:
             exam = ExamSchedule.objects.filter(id=exam_id).first()
-            if exam:
-                data['exam_schedule'] = str(exam.id)
-                data['exam_fee'] = str(exam.exam_fee)
-                data['applied_fee'] = str(exam.exam_fee)
-                
-                # Eligibility Validation
-                is_eligible, err = validate_exam_eligibility(student or data.get('current_belt', 'White Belt'), exam)
-                if not is_eligible:
-                    return Response({'error': err}, status=status.HTTP_400_BAD_REQUEST)
+        if not exam:
+            exam = ExamSchedule.objects.filter(status__iexact='Active').order_by('-created_at').first()
+        if exam:
+            exam_id = str(exam.id)
+            data['exam_schedule'] = exam_id
+            data['exam_fee'] = data.get('exam_fee') or str(exam.exam_fee)
+            data['applied_fee'] = data.get('applied_fee') or str(exam.exam_fee)
+
+            # Eligibility Validation
+            is_eligible, err = validate_exam_eligibility(student or data.get('current_belt', 'White Belt'), exam)
+            if not is_eligible:
+                return Response({'error': err}, status=status.HTTP_400_BAD_REQUEST)
 
         target_belt = data.get('target_belt') or 'Yellow Belt'
         data['form_type'] = get_exam_form_type(target_belt)
 
         if not data.get('registration_no'):
-            rand_num = random.randint(1000, 9999)
-            data['registration_no'] = f"EXAM-2026-{rand_num}"
+            for _ in range(10):
+                candidate_no = f"EXAM-2026-{random.randint(1000, 9999)}"
+                if not GradingRegistration.objects.filter(registration_no=candidate_no).exists():
+                    data['registration_no'] = candidate_no
+                    break
+            else:
+                data['registration_no'] = f"EXAM-{timezone.now().strftime('%m%d%H%M%S')}"
 
-        # Prevent duplicate submissions for the same student (auto-update existing registration)
+        # Prevent duplicate submissions only within the same active (non-archived) batch
+        active_qs = GradingRegistration.objects.exclude(registration_status__iexact='Archived')
+        if exam_id:
+            active_qs = active_qs.filter(exam_schedule_id=exam_id)
         existing_reg = None
         if student:
-            existing_reg = GradingRegistration.objects.filter(student=student).first()
+            existing_reg = active_qs.filter(student=student).first()
         if not existing_reg and data.get('admission_no'):
-            existing_reg = GradingRegistration.objects.filter(admission_no__iexact=str(data.get('admission_no')).strip()).first()
+            existing_reg = active_qs.filter(admission_no__iexact=str(data.get('admission_no')).strip()).first()
         if not existing_reg and data.get('student_name') and data.get('phone'):
-            existing_reg = GradingRegistration.objects.filter(
+            existing_reg = active_qs.filter(
                 student_name__iexact=str(data.get('student_name')).strip(),
                 phone__iexact=str(data.get('phone')).strip()
             ).first()
@@ -304,6 +330,71 @@ class GradingRegistrationViewSet(viewsets.ModelViewSet):
         self.perform_create(serializer)
         _heal_student_profile_from_reg(serializer.instance.student, serializer.instance)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['post'], url_path='archive-batch')
+    def archive_batch(self, request):
+        """
+        Archives all current non-archived submissions into a Completed ExamSchedule
+        and optionally creates a new Active ExamSchedule so the Submitted count
+        starts cleanly at 0 for the next exam batch without losing history.
+        """
+        completed_name = str(request.data.get('completed_exam_name') or '').strip()
+        if not completed_name:
+            completed_name = f"Completed Belt Exam ({date.today().strftime('%d %b %Y')})"
+        new_exam_name = str(request.data.get('new_exam_name') or '').strip()
+        new_exam_venue = str(request.data.get('new_exam_venue') or 'Main Dojo, Pulikkal').strip()
+        raw_new_date = str(request.data.get('new_exam_date') or '').strip()
+        parsed_new_date = date.today()
+        if raw_new_date:
+            try:
+                parsed_new_date = datetime.strptime(raw_new_date, '%Y-%m-%d').date()
+            except ValueError:
+                parsed_new_date = date.today()
+        try:
+            new_exam_fee = Decimal(str(request.data.get('new_exam_fee') or '1000'))
+        except Exception:
+            new_exam_fee = Decimal('1000.00')
+
+        now_tag = timezone.now().strftime('%Y%m%d%H%M%S')
+
+        with transaction.atomic():
+            active_regs = GradingRegistration.objects.exclude(registration_status__iexact='Archived')
+            archived_count = active_regs.count()
+
+            # Mark previously active schedules as Completed
+            ExamSchedule.objects.filter(status__iexact='Active').update(status='Completed')
+
+            completed_exam = None
+            unlinked_regs = active_regs.filter(exam_schedule__isnull=True)
+            if unlinked_regs.exists():
+                completed_exam = ExamSchedule.objects.create(
+                    exam_name=completed_name,
+                    exam_code=f"ARCH-{now_tag}",
+                    exam_date=date.today(),
+                    venue=new_exam_venue,
+                    exam_fee=new_exam_fee,
+                    status='Completed',
+                )
+                unlinked_regs.update(exam_schedule=completed_exam)
+
+            active_regs.update(registration_status='Archived')
+
+            new_exam = None
+            if new_exam_name:
+                new_exam = ExamSchedule.objects.create(
+                    exam_name=new_exam_name,
+                    exam_code=f"BATCH-{now_tag}",
+                    exam_date=parsed_new_date,
+                    venue=new_exam_venue,
+                    exam_fee=new_exam_fee,
+                    status='Active',
+                )
+
+        return Response({
+            'archived_count': archived_count,
+            'completed_exam': ExamScheduleSerializer(completed_exam).data if completed_exam else None,
+            'new_exam': ExamScheduleSerializer(new_exam).data if new_exam else None,
+        }, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['get'], url_path='form-category-lists')
     def form_category_lists(self, request):

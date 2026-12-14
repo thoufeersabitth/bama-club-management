@@ -64,6 +64,7 @@ export default function GradingRegistration() {
   const [beltFeeMap, setBeltFeeMap] = useState(getStoredBeltFees());
   const [allStudentsCache, setAllStudentsCache] = useState([]);
   const [branchesList, setBranchesList] = useState(INITIAL_BRANCHES);
+  const [activeExamSchedule, setActiveExamSchedule] = useState(null);
   const searchDebounceRef = useRef(null);
   const currentSearchQueryRef = useRef('');
 
@@ -80,8 +81,19 @@ export default function GradingRegistration() {
         setBranchesList(bList);
       }
     }).catch(() => {});
+    const requestedExamId = searchParams.get('exam');
+    fetch(`https://bama-club-backend.fly.dev/api/exam-schedules/?_t=${Date.now()}`, { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (!isMounted || !data) return;
+        const items = Array.isArray(data) ? data : (data.results || []);
+        const byParam = requestedExamId ? items.find(s => String(s.id) === String(requestedExamId)) : null;
+        const activeSched = items.find(s => String(s.status || '').toLowerCase() === 'active') || null;
+        setActiveExamSchedule(byParam || activeSched);
+      })
+      .catch(() => {});
     return () => { isMounted = false; };
-  }, []);
+  }, [searchParams]);
 
   // Listen to Belt Fee settings updates & fetch live fees from backend
   useEffect(() => {
@@ -485,7 +497,8 @@ export default function GradingRegistration() {
       weight_kg: formData.weight_kg || '35',
       registration_no: formData.registration_no || regNum,
       qr_code: `BAMA-EXAM-QR-${regNum}`,
-      registration_status: 'SUBMITTED',
+      registration_status: 'Submitted',
+      ...(activeExamSchedule?.id ? { exam_schedule: activeExamSchedule.id } : {}),
       payment_status: String(formData.payment_mode || '').toLowerCase().includes('cash') ? 'PENDING' : 'VERIFIED',
       exam_date: new Date().toISOString().split('T')[0]
     };
@@ -544,6 +557,13 @@ export default function GradingRegistration() {
             <Award className="w-4 h-4 text-amber-400" />
             <span>OFFICIAL B.A.M.A. COLOR BELT & DAN EXAM REGISTRATION</span>
           </div>
+          {activeExamSchedule && (
+            <div className="flex justify-center">
+              <span className="inline-flex items-center gap-2 px-4 py-1 rounded-full bg-emerald-950/80 text-emerald-300 border border-emerald-500/40 text-xs font-bold">
+                🎯 Active Exam Batch: <strong className="text-white">{activeExamSchedule.exam_name}</strong>
+              </span>
+            </div>
+          )}
 
           <h1 className="text-3xl sm:text-5xl font-black uppercase tracking-tight text-white">
             COLOR BELT <span className="bg-gradient-to-r from-red-500 via-amber-400 to-red-600 bg-clip-text text-transparent">GRADING EXAMINATION</span>

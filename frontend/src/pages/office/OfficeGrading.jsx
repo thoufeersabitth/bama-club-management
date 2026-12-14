@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   Award, Shield, Search, Filter, Printer, CheckCircle2, AlertCircle,
   Check, X, RefreshCw, UserCheck, CreditCard, FileText, ExternalLink,
-  Share2, Copy, Send, QrCode, Trash2, Trophy, Receipt, Calendar, Clock, Settings, MapPin } from 'lucide-react';
+  Share2, Copy, Send, QrCode, Trash2, Trophy, Receipt, Calendar, Clock, Settings, MapPin, Archive } from 'lucide-react';
 import GradingFormPrint from '../../components/grading/GradingFormPrint';
 import ExamFeeReceipt from '../../components/grading/ExamFeeReceipt';
 import { BamaPrintPortal, triggerBamaPrint } from '../../utils/bamaPrint';
@@ -136,7 +136,16 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
   const [filterBelt, setFilterBelt] = useState('ALL');
   const [filterPayment, setFilterPayment] = useState('ALL');
   const [filterSource, setFilterSource] = useState('ALL'); // Default: All Cadets Visible
-  const [filterExamSchedule, setFilterExamSchedule] = useState('ALL');
+  const [filterExamSchedule, setFilterExamSchedule] = useState('ACTIVE');
+  const [examSchedulesList, setExamSchedulesList] = useState([]);
+  const [showArchiveBatchModal, setShowArchiveBatchModal] = useState(false);
+  const [isArchivingBatch, setIsArchivingBatch] = useState(false);
+  const [batchModalForm, setBatchModalForm] = useState({
+    completedName: `Completed Dojo Belt Exam (${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })})`,
+    newName: 'School Batch Belt Exam — Dec 2026',
+    newDate: new Date().toISOString().split('T')[0],
+    newVenue: 'Main Dojo, Pulikkal'
+  });
   const [selectedCandidateIds, setSelectedCandidateIds] = useState([]);
   const [copiedLink, setCopiedLink] = useState(false);
   const [viewFormCandidate, setViewFormCandidate] = useState(null);
@@ -179,8 +188,13 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
     eligible_belt: 'All Belts'
   });
 
+  const activeExamSchedule = React.useMemo(
+    () => (examSchedulesList || []).find(s => String(s.status || '').toLowerCase() === 'active') || null,
+    [examSchedulesList]
+  );
+
   const publicRegUrl = typeof window !== 'undefined' 
-    ? `${window.location.origin}/grading-registration` 
+    ? `${window.location.origin}/grading-registration${activeExamSchedule?.id ? `?exam=${activeExamSchedule.id}` : ''}` 
     : "http://localhost:3000/grading-registration";
 
   // Copy Link to Clipboard
@@ -628,8 +642,81 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
     }
   };
 
+  const fetchExamSchedulesList = async () => {
+    try {
+      const res = await fetch(`${API_ROOT}/exam-schedules/?_t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      const items = Array.isArray(data) ? data : (data?.results || []);
+      setExamSchedulesList(items);
+    } catch (err) {
+      console.error('Failed to fetch exam schedules:', err);
+    }
+  };
+
+  const handleOpenArchiveBatchModal = () => {
+    const activeCount = safeRegistrations.filter(r => {
+      const st = String(r?.registration_status || '').trim().toLowerCase();
+      const schedStatus = String(r?.exam_schedule_detail?.status || '').trim().toLowerCase();
+      return st !== 'archived' && schedStatus !== 'completed' && schedStatus !== 'closed';
+    }).length;
+    setBatchModalForm({
+      completedName: activeExamSchedule?.exam_name || `Completed Dojo Belt Exam (${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })})`,
+      newName: activeCount > 0 ? 'School Batch Belt Exam — Dec 2026' : `Next Belt Exam Batch (${new Date().toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })})`,
+      newDate: new Date().toISOString().split('T')[0],
+      newVenue: examVenue || 'Main Dojo, Pulikkal'
+    });
+    setShowArchiveBatchModal(true);
+  };
+
+  const handleArchiveAndStartNewBatch = async () => {
+    if (isArchivingBatch) return;
+    setIsArchivingBatch(true);
+    try {
+      const res = await fetch(`${API_ROOT}/grading-registrations/archive-batch/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          completed_exam_name: batchModalForm.completedName,
+          new_exam_name: batchModalForm.newName,
+          new_exam_date: batchModalForm.newDate,
+          new_exam_venue: batchModalForm.newVenue,
+          new_exam_fee: 1000
+        })
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || 'Failed to archive batch');
+      }
+      const result = await res.json();
+      try {
+        localStorage.removeItem('bama_online_exam_registrations');
+        localStorage.removeItem('bama_grading_candidates');
+        localStorage.removeItem('bama_grading_registrations');
+      } catch (e) {}
+
+      await Promise.all([fetchExamSchedulesList(), fetchRegistrations()]);
+      setFilterExamSchedule('ACTIVE');
+      setSelectedCandidateIds([]);
+      setShowArchiveBatchModal(false);
+      alert(
+        `✅ SUCCESS! New Exam Batch Ready!\n\n` +
+        `• Archived Previous Submissions: ${result.archived_count || 0} (Safely stored in Past Exam History)\n` +
+        `• Active Batch: ${result.new_exam?.exam_name || batchModalForm.newName}\n` +
+        `• Submitted Count Reset To: 0\n\n` +
+        `You can now copy & share the Exam Registration Link for the new batch!`
+      );
+    } catch (err) {
+      console.error('Error archiving exam batch:', err);
+      alert(`⚠️ Failed to archive exam batch: ${err.message}`);
+    } finally {
+      setIsArchivingBatch(false);
+    }
+  };
+
   useEffect(() => {
     fetchRegistrations();
+    fetchExamSchedulesList();
     const loadStudents = () => {
       fetchStudents().then(stds => setStudents(stds || getStoredStudents()));
     };
@@ -646,11 +733,29 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
 
   // Combined Candidates Roster (Registered Candidates + Academy Eligible Cadets)
   const safeRegistrations = Array.isArray(registrations) ? registrations : [];
+  const isRegArchived = (r) => {
+    const regSt = String(r?.registration_status || '').trim().toLowerCase();
+    if (regSt === 'archived') return true;
+    const schedSt = String(r?.exam_schedule_detail?.status || '').trim().toLowerCase();
+    return schedSt === 'completed' || schedSt === 'closed';
+  };
+  const activeBatchSubmissionsCount = React.useMemo(
+    () => safeRegistrations.filter(r => !isRegArchived(r)).length,
+    [safeRegistrations]
+  );
+
+  const visibleRegistrations = React.useMemo(() => {
+    if (filterExamSchedule === 'ALL') return safeRegistrations;
+    if (filterExamSchedule === 'ACTIVE') return safeRegistrations.filter(r => !isRegArchived(r));
+    if (filterExamSchedule === 'ARCHIVED') return safeRegistrations.filter(r => isRegArchived(r));
+    return safeRegistrations.filter(r => String(r.exam_schedule || '') === String(filterExamSchedule));
+  }, [safeRegistrations, filterExamSchedule]);
+
   const combinedCandidates = React.useMemo(() => {
     const paymentOverrides = getStoredPaymentOverrides();
     const feeOverrides = getStoredFeeOverrides();
 
-    const list = safeRegistrations.map(r => {
+    const list = visibleRegistrations.map(r => {
       const candAdm = String(r.admission_no || r.registration_no || '').trim().toLowerCase();
       const candPhone = String(r.phone || '').replace(/\D/g, '');
       const candName = String(r.student_name || r.name || '').toLowerCase().trim();
@@ -748,6 +853,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
 
       return {
         ...r,
+        is_submitted: true,
         student_db_id: r.student || candidateStudent?.id,
         current_belt: submittedCurrentBelt,
         target_belt: submittedTargetBelt,
@@ -760,14 +866,15 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
     });
 
     const registeredKeys = new Set();
-    safeRegistrations.forEach(r => {
+    visibleRegistrations.forEach(r => {
       if (r.student) registeredKeys.add(String(r.student).toLowerCase().trim());
       if (r.student_name) registeredKeys.add(String(r.student_name).toLowerCase().trim());
       if (r.admission_no) registeredKeys.add(String(r.admission_no).toLowerCase().trim());
       if (r.registration_no) registeredKeys.add(String(r.registration_no).toLowerCase().trim());
     });
 
-    (students || []).forEach(st => {
+    const includeRosterCadets = filterExamSchedule === 'ACTIVE' || filterExamSchedule === 'ALL';
+    (includeRosterCadets ? (students || []) : []).forEach(st => {
       const nameKey = String(st.name || '').toLowerCase().trim();
       const admKey = String(st.admissionNo || st.admission_no || '').toLowerCase().trim();
       const idKey = String(st.id || '').toLowerCase().trim();
@@ -847,7 +954,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
     });
 
     return Array.from(uniqueCandidatesMap.values());
-  }, [safeRegistrations, students]);
+  }, [visibleRegistrations, students, filterExamSchedule]);
 
   const submittedCandidatesCount = React.useMemo(() => {
     return combinedCandidates.filter(r => !r.isAcademyCadet).length;
@@ -1260,6 +1367,12 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
             <Award className="w-4 h-4 text-red-500" />
             <span>Chief Examiner: <strong className="text-amber-300 font-bold">{examinerName}</strong></span>
           </div>
+          {activeExamSchedule && (
+            <div className="bg-emerald-950/90 px-3 py-1.5 rounded-xl border border-emerald-500/40 flex items-center gap-1.5">
+              <span className="text-emerald-300 font-bold">Active Batch:</span>
+              <strong className="text-white">{activeExamSchedule.exam_name}</strong>
+            </div>
+          )}
         </div>
 
         <button
@@ -1394,9 +1507,14 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
             onChange={(e) => setFilterExamSchedule(e.target.value)}
             className="px-2.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-amber-800 text-xs focus:border-red-500 focus:outline-none font-bold truncate"
           >
-            <option value="ALL">📅 All Exam Schedules</option>
-            <option value="EXAM-2026-SEP">September Exam 2026</option>
-            <option value="EXAM-2026-OCT">October Exam 2026</option>
+            <option value="ACTIVE">🟢 Active Exam Batch (Current)</option>
+            {examSchedulesList.map((ex) => (
+              <option key={ex.id} value={ex.id}>
+                {String(ex.status || '').toLowerCase() === 'active' ? '🟢' : '📦'} {ex.exam_name} ({ex.total_registered ?? 0})
+              </option>
+            ))}
+            <option value="ARCHIVED">📁 All Past / Archived Batches</option>
+            <option value="ALL">📅 All Exam History (Combined)</option>
           </select>
 
           <select
@@ -1493,28 +1611,40 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
           </button>
         </div>
 
-        {/* SUBMISSION SOURCE TOGGLE PILL */}
-        <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-xl border border-gray-200 shadow-2xs flex-shrink-0">
-          <button
-            onClick={() => setFilterSource('ALL')}
-            className={`flex-1 sm:flex-initial px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1 ${
-              filterSource === 'ALL'
-                ? 'bg-gray-900 text-white font-black shadow-xs'
-                : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            <span>👥 All Cadets ({combinedCandidates.length})</span>
-          </button>
+        {/* SUBMISSION SOURCE TOGGLE PILL + START NEW BATCH */}
+        <div className="flex flex-wrap items-center gap-1.5 flex-shrink-0">
+          <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-xl border border-gray-200 shadow-2xs flex-1 sm:flex-initial">
+            <button
+              onClick={() => setFilterSource('ALL')}
+              className={`flex-1 sm:flex-initial px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1 ${
+                filterSource === 'ALL'
+                  ? 'bg-gray-900 text-white font-black shadow-xs'
+                  : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <span>👥 All Cadets ({combinedCandidates.length})</span>
+            </button>
+
+            <button
+              onClick={() => setFilterSource('SUBMITTED_ONLY')}
+              className={`flex-1 sm:flex-initial px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1 ${
+                filterSource === 'SUBMITTED_ONLY'
+                  ? 'bg-emerald-600 text-white font-black shadow-xs'
+                  : 'text-emerald-700 hover:bg-emerald-50'
+              }`}
+            >
+              <span>📝 Submitted ({submittedCandidatesCount})</span>
+            </button>
+          </div>
 
           <button
-            onClick={() => setFilterSource('SUBMITTED_ONLY')}
-            className={`flex-1 sm:flex-initial px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1 ${
-              filterSource === 'SUBMITTED_ONLY'
-                ? 'bg-emerald-600 text-white font-black shadow-xs'
-                : 'text-emerald-700 hover:bg-emerald-50'
-            }`}
+            type="button"
+            onClick={handleOpenArchiveBatchModal}
+            title="Archive finished exam submissions & reset Submitted count to 0 for next batch"
+            className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-sm transition cursor-pointer whitespace-nowrap"
           >
-            <span>📝 Submitted ({submittedCandidatesCount})</span>
+            <Archive className="w-3.5 h-3.5" />
+            <span>New Exam Batch{activeBatchSubmissionsCount > 0 ? ` (Archive ${activeBatchSubmissionsCount})` : ''}</span>
           </button>
         </div>
       </div>
@@ -2684,6 +2814,105 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
           <GradingFormPrint reg={selectedPrintReg} examinerName={examinerName} examinerTitle={examinerTitle} examDate={examDate} examVenue={examVenue} />
         ) : null}
       </BamaPrintPortal>
+      {/* MODAL: Start New Exam Batch & Archive Finished Submissions */}
+      {showArchiveBatchModal && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto bama-no-print">
+          <div className="w-full max-w-lg bg-[#0F111A] text-white rounded-3xl border border-gray-800 shadow-2xl overflow-hidden p-6 sm:p-8 space-y-5">
+            <div className="flex items-center justify-between border-b border-gray-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center">
+                  <Archive className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white uppercase tracking-tight">Start New Exam Batch</h3>
+                  <p className="text-xs text-gray-400">Archive finished forms safely & reset Submitted count to 0</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowArchiveBatchModal(false)}
+                className="w-8 h-8 rounded-full bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white flex items-center justify-center cursor-pointer transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-indigo-950/60 border border-indigo-500/40 text-xs text-indigo-100 space-y-1">
+              <div className="font-black text-indigo-300">
+                📦 Active Submitted Forms to Archive: {activeBatchSubmissionsCount}
+              </div>
+              <p className="text-[11px] text-indigo-200/90 leading-relaxed">
+                Archiving moves these {activeBatchSubmissionsCount} finished forms safely into <strong>Past Exam History</strong> (nothing is deleted!) so <strong>Submitted (0)</strong> starts fresh for your next batch (e.g. School Batch). You can still view or print old exam forms anytime from the Exam Schedule filter.
+              </p>
+            </div>
+
+            <div className="space-y-3.5 text-xs">
+              <div>
+                <label className="text-gray-300 font-bold block mb-1">1. Archive Finished Submissions As (Past Batch Name)</label>
+                <input
+                  type="text"
+                  value={batchModalForm.completedName}
+                  onChange={(e) => setBatchModalForm({ ...batchModalForm, completedName: e.target.value })}
+                  className="w-full bg-[#171A29] border border-gray-700 rounded-xl px-3.5 py-2.5 text-white text-sm focus:border-indigo-400 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="text-gray-300 font-bold block mb-1">2. New Active Batch Name (Next Exam)</label>
+                <input
+                  type="text"
+                  value={batchModalForm.newName}
+                  onChange={(e) => setBatchModalForm({ ...batchModalForm, newName: e.target.value })}
+                  placeholder="e.g. School Batch Belt Exam — Dec 2026"
+                  className="w-full bg-[#171A29] border border-gray-700 rounded-xl px-3.5 py-2.5 text-white font-bold text-sm focus:border-emerald-400 outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-gray-300 font-bold block mb-1">Exam Date</label>
+                  <input
+                    type="date"
+                    value={batchModalForm.newDate}
+                    onChange={(e) => setBatchModalForm({ ...batchModalForm, newDate: e.target.value })}
+                    className="w-full bg-[#171A29] border border-gray-700 rounded-xl px-3.5 py-2.5 text-white text-sm focus:border-emerald-400 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-gray-300 font-bold block mb-1">Venue</label>
+                  <input
+                    type="text"
+                    value={batchModalForm.newVenue}
+                    onChange={(e) => setBatchModalForm({ ...batchModalForm, newVenue: e.target.value })}
+                    className="w-full bg-[#171A29] border border-gray-700 rounded-xl px-3.5 py-2.5 text-white text-sm focus:border-emerald-400 outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-gray-800">
+              <button
+                type="button"
+                onClick={() => setShowArchiveBatchModal(false)}
+                disabled={isArchivingBatch}
+                className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 rounded-xl font-bold text-xs transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleArchiveAndStartNewBatch}
+                disabled={isArchivingBatch || !batchModalForm.newName.trim()}
+                className="px-5 py-2.5 bg-gradient-to-r from-indigo-600 to-emerald-600 hover:from-indigo-500 hover:to-emerald-500 text-white font-black rounded-xl text-xs flex items-center gap-2 shadow-lg transition cursor-pointer disabled:opacity-50"
+              >
+                <Archive className="w-4 h-4" />
+                <span>{isArchivingBatch ? 'Archiving & Starting Batch...' : `Archive (${activeBatchSubmissionsCount}) & Start Fresh (0)`}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* =========================================================================
           EXAM SCHEDULE & SENSEI / EXAMINER SETTINGS MODAL
           ========================================================================= */}
