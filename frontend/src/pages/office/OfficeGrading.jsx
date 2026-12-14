@@ -223,13 +223,17 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
     openWhatsApp({ message: text });
   };
 
+  const appendQueryParams = (baseUrl, extraQuery) => (
+    `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}${extraQuery}`
+  );
+
   // Broadcast Category Specific WhatsApp Message (JKK Kerala vs JKA Japan)
   const handleCategoryWhatsAppBroadcast = (formType) => {
     const isJapan = formType === 'JKA_JAPAN';
     const formTitle = isJapan 
       ? '🇯🇵 JKA JAPAN SENIOR KYU & DAN EXAMINATION (Brown-3 to Black Belt)'
       : '🥋 JKK KERALA KYU EXAMINATION (White to Brown-4)';
-    const linkUrl = `${publicRegUrl}?form_type=${formType}`;
+    const linkUrl = appendQueryParams(publicRegUrl, `form_type=${formType}`);
 
     const text = 
       `🥋 *BRAVE ACADEMY OF MARTIAL ARTS (B.A.M.A.)*\n` +
@@ -258,7 +262,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
       formTitle = 'JKK Brown-3 ➔ Brown-1 Kyu Form';
     }
 
-    const personalUrl = `${publicRegUrl}?query=${encodeURIComponent(r.admission_no || r.student_name)}&form_type=${formTypeParam}`;
+    const personalUrl = appendQueryParams(publicRegUrl, `query=${encodeURIComponent(r.admission_no || r.student_name)}&form_type=${formTypeParam}`);
     const text = 
       `🥋 *BRAVE ACADEMY OF MARTIAL ARTS (B.A.M.A.)*\n` +
       `📢 *COLOR BELT & DAN EXAMINATION REGISTRATION*\n\n` +
@@ -673,6 +677,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
     if (isArchivingBatch) return;
     setIsArchivingBatch(true);
     try {
+      let result = null;
       const res = await fetch(`${API_ROOT}/grading-registrations/archive-batch/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -684,11 +689,91 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
           new_exam_fee: 1000
         })
       });
-      if (!res.ok) {
+
+      if (res.ok) {
+        result = await res.json();
+      } else if (res.status === 404 || res.status === 405) {
+        // Fallback using standard live ExamSchedule + PATCH endpoints
+        const todayISO = new Date().toISOString().split('T')[0];
+        const tsTag = Date.now().toString().slice(-6);
+        const unarchived = safeRegistrations.filter(r => !isRegArchived(r));
+
+        // 1. Mark previous active schedules as Completed
+        for (const sched of (examSchedulesList || [])) {
+          if (String(sched.status || '').toLowerCase() === 'active') {
+            await fetch(`${API_ROOT}/exam-schedules/${sched.id}/`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ status: 'Completed' })
+            }).catch(() => {});
+          }
+        }
+
+        // 2. Create Completed ExamSchedule for unlinked active registrations
+        let completedSchedId = null;
+        if (unarchived.some(r => !r.exam_schedule)) {
+          const compRes = await fetch(`${API_ROOT}/exam-schedules/`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              exam_name: batchModalForm.completedName || `Completed Belt Exam (${todayISO})`,
+              exam_code: `ARCH-${tsTag}`,
+              exam_date: todayISO,
+              venue: batchModalForm.newVenue || 'Main Dojo, Pulikkal',
+              exam_fee: 1000,
+              status: 'Completed'
+            })
+          });
+          if (compRes.ok) {
+            const compJson = await compRes.json();
+            completedSchedId = compJson?.id || null;
+          }
+        }
+
+        // 3. Archive all active registrations in sequential batches of 5
+        for (let i = 0; i < unarchived.length; i += 5) {
+          const chunk = unarchived.slice(i, i + 5);
+          await Promise.all(
+            chunk.map((reg) => {
+              if (!reg.id || String(reg.id).startsWith('cadet-')) return Promise.resolve();
+              const patchBody = {
+                registration_status: 'Archived',
+                ...((!reg.exam_schedule && completedSchedId) ? { exam_schedule: completedSchedId } : {})
+              };
+              return fetch(`${API_ROOT}/grading-registrations/${reg.id}/`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(patchBody)
+              }).catch(() => {});
+            })
+          );
+        }
+
+        // 4. Create New Active ExamSchedule
+        let newExamObj = null;
+        if (batchModalForm.newName.trim()) {
+          const newRes = await fetch(`${API_ROOT}/exam-schedules/`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              exam_name: batchModalForm.newName.trim(),
+              exam_code: `BATCH-${tsTag}`,
+              exam_date: batchModalForm.newDate || todayISO,
+              venue: batchModalForm.newVenue || 'Main Dojo, Pulikkal',
+              exam_fee: 1000,
+              status: 'Active'
+            })
+          });
+          if (newRes.ok) {
+            newExamObj = await newRes.json();
+          }
+        }
+        result = { archived_count: unarchived.length, new_exam: newExamObj };
+      } else {
         const errText = await res.text();
         throw new Error(errText || 'Failed to archive batch');
       }
-      const result = await res.json();
+
       try {
         localStorage.removeItem('bama_online_exam_registrations');
         localStorage.removeItem('bama_grading_candidates');
