@@ -671,9 +671,9 @@ export default function StudentManagement() {
       age: inquiry.age || 10,
       bloodGroup: inquiry.blood_group || inquiry.bloodGroup || 'O+',
       address: inquiry.address || '',
-      branch: inquiry.branch || 'Pulikkal Branch (Head Office)',
-      shift: inquiry.shift || 'Evening Batch (5:00 PM - 7:00 PM)',
-      program: inquiry.program || 'Karate (Shotokan)',
+      branch: inquiry.branch || (isKick ? 'KICK BOXING PULIKKAL' : 'Pulikkal Branch (Head Office)'),
+      shift: inquiry.shift || (isKick ? 'KICK BOXING PULIKKAL (Wed, Sat: 7:00 PM - 8:30 PM)' : 'Evening Batch (5:00 PM - 7:00 PM)'),
+      program: isKick ? 'Kick Boxing' : (inquiry.program || 'Karate (Shotokan)'),
       photo: inquiry.photo || '',
       admissionNo: defaultAdmNo,
       // Sensei Cash Decisions
