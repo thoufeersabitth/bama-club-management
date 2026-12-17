@@ -6,7 +6,7 @@ import {
 import GradingFormPrint from '../../components/grading/GradingFormPrint';
 import ExamFeeReceipt from '../../components/grading/ExamFeeReceipt';
 import { BamaPrintPortal, triggerBamaPrint } from '../../utils/bamaPrint';
-import { fetchStudents, updateStudent, invalidateStudentsCache, saveStoredStudents, openWhatsApp, fetchBeltExamFeesBackend, saveBeltExamFeesBackend, getBranchNameFromShift } from '../../services/api';
+import { fetchStudents, updateStudent, invalidateStudentsCache, saveStoredStudents, openWhatsApp, fetchBeltExamFeesBackend, saveBeltExamFeesBackend, getBranchNameFromShift, resolveDiscipline, fetchBranches, getStandardBranchName } from '../../services/api';
 import { calculateAgeFromDOB, isPlaceholderText, normalizeDobToISO, matchStudentSearch } from '../../utils/studentValidation';
 import { useAuth } from '../../context/AuthContext';
 
@@ -129,6 +129,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
   const { activeBranch } = useAuth();
   const [registrations, setRegistrations] = useState([]);
   const [students, setStudents] = useState([]);
+  const [branchesList, setBranchesList] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterBranch, setFilterBranch] = useState('ALL');
@@ -471,18 +472,18 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
           });
 
           if (stId) {
-            await fetch(`${API_ROOT}/students/${stId}/`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ current_belt: c.target_belt })
+            await updateStudent(stId, {
+              current_belt: c.target_belt,
+              branch_id: realStudent?.branch_id || realStudent?.branch,
+              branch_name: realStudent?.branch_name || c.branch_name
             });
           }
         } else {
           if (stId) {
-            await fetch(`${API_ROOT}/students/${stId}/`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ current_belt: c.target_belt })
+            await updateStudent(stId, {
+              current_belt: c.target_belt,
+              branch_id: realStudent?.branch_id || realStudent?.branch,
+              branch_name: realStudent?.branch_name || c.branch_name
             });
           }
 
@@ -802,6 +803,9 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
   useEffect(() => {
     fetchRegistrations();
     fetchExamSchedulesList();
+    fetchBranches(false).then(brs => {
+      if (Array.isArray(brs) && brs.length > 0) setBranchesList(brs);
+    }).catch(() => {});
     const loadStudents = () => {
       fetchStudents().then(stds => setStudents(stds || getStoredStudents()));
     };
@@ -960,6 +964,13 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
 
     const includeRosterCadets = filterExamSchedule === 'ACTIVE' || filterExamSchedule === 'ALL';
     (includeRosterCadets ? (students || []) : []).forEach(st => {
+      // Strictly exclude non-Karate disciplines (Kick Boxing, Boxing, Fitness Training, etc.)
+      const stDiscipline = resolveDiscipline(st).toLowerCase();
+      if (!stDiscipline.includes('karate')) return;
+      const stShiftLow = String(st.shift || '').toLowerCase();
+      const stBrLow = String(st.branch_name || '').toLowerCase();
+      if (stShiftLow.includes('kick') || stBrLow.includes('kick') || stBrLow.includes('ledies') || stBrLow.includes('ladies') || stBrLow.includes('fittnaes')) return;
+
       const nameKey = String(st.name || '').toLowerCase().trim();
       const admKey = String(st.admissionNo || st.admission_no || '').toLowerCase().trim();
       const idKey = String(st.id || '').toLowerCase().trim();
@@ -968,6 +979,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
         const cadetId = `cadet-${st.id || st.admission_no}`;
         const currBelt = st.currentBelt || st.current_belt || 'White Belt';
         const currLower = currBelt.toLowerCase();
+        if (['kick', 'box', 'fit', 'defense', 'ladies', 'personal'].some(t => currLower.includes(t))) return;
         const stPhoto = st.photo || st.photoUrl || st.avatar || st.profile_photo || st.image || st.img;
         
         let targetBelt = 'Yellow Belt';
@@ -977,10 +989,10 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
         else if (currLower.includes('green')) targetBelt = 'Blue Belt';
         else if (currLower.includes('blue')) targetBelt = 'Purple Belt';
         else if (currLower.includes('purple')) targetBelt = 'Brown Belt (4th Kyu)';
-        else if (currLower.includes('brown-4') || currLower.includes('4th kyu')) targetBelt = 'Brown Belt (3rd Kyu)';
-        else if (currLower.includes('brown-3') || currLower.includes('3rd kyu')) targetBelt = 'Brown Belt (2nd Kyu)';
-        else if (currLower.includes('brown-2') || currLower.includes('2nd kyu')) targetBelt = 'Brown Belt (1st Kyu)';
-        else if (currLower.includes('brown-1') || currLower.includes('1st kyu')) targetBelt = 'Black Belt (1st Dan)';
+        else if ((currLower.includes('brown') && currLower.includes('4')) || currLower.includes('4th kyu')) targetBelt = 'Brown Belt (3rd Kyu)';
+        else if ((currLower.includes('brown') && currLower.includes('3')) || currLower.includes('3rd kyu')) targetBelt = 'Brown Belt (2nd Kyu)';
+        else if ((currLower.includes('brown') && currLower.includes('2')) || currLower.includes('2nd kyu')) targetBelt = 'Brown Belt (1st Kyu)';
+        else if ((currLower.includes('brown') && currLower.includes('1')) || currLower.includes('1st kyu')) targetBelt = 'Black Belt (1st Dan)';
         else if (currLower.includes('black') || currLower.includes('dan')) targetBelt = '2nd Dan Candidate';
 
         const targetLower = targetBelt.toLowerCase();
@@ -991,8 +1003,9 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
           formCat = 'JKK_BROWN';
         }
 
+        const shiftBranch = getBranchNameFromShift(st.shift);
         const rawBranchName = st.branch_name || st.branch_detail?.name || (typeof st.branch === 'object' ? st.branch?.name : null);
-        const bName = rawBranchName || getBranchNameFromShift(st.shift) || (typeof st.branch === 'string' && st.branch.length < 30 ? st.branch : null) || 'Pulikkal Main Dojo';
+        const bName = shiftBranch || getStandardBranchName(rawBranchName) || (typeof st.branch === 'string' && st.branch.length < 30 ? st.branch : null) || 'Pulikkal Branch (Head Office)';
         const defaultFee = getExamFeeForCandidate({ target_belt: targetBelt, form_type: formCat });
         const customFee = feeOverrides[cadetId] !== undefined ? feeOverrides[cadetId] : (st.custom_exam_fee !== undefined ? st.custom_exam_fee : defaultFee);
         const customPayment = paymentOverrides[cadetId] || 'Pending';
@@ -1203,10 +1216,10 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
     if (b.includes('green')) return 4;
     if (b.includes('blue')) return 5;
     if (b.includes('purple')) return 6;
-    if (b.includes('brown-4') || b.includes('4th kyu')) return 7;
-    if (b.includes('brown-3') || b.includes('3rd kyu')) return 8;
-    if (b.includes('brown-2') || b.includes('2nd kyu')) return 9;
-    if (b.includes('brown-1') || b.includes('1st kyu')) return 10;
+    if ((b.includes('brown') && b.includes('4')) || b.includes('4th kyu')) return 7;
+    if ((b.includes('brown') && b.includes('3')) || b.includes('3rd kyu')) return 8;
+    if ((b.includes('brown') && b.includes('2')) || b.includes('2nd kyu')) return 9;
+    if ((b.includes('brown') && b.includes('1')) || b.includes('1st kyu')) return 10;
     if (b.includes('black') || b.includes('dan')) return 11;
     return 99;
   };
@@ -1231,15 +1244,19 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
     let matchesBranch = true;
     if (effectiveScope && !effectiveScope.includes('all')) {
       const bStr = String(r.branch_name || '').toLowerCase();
-      if (effectiveScope.includes('chungam')) matchesBranch = bStr.includes('chungam');
+      if (effectiveScope.includes('kick')) matchesBranch = bStr.includes('kick');
+      else if (effectiveScope.includes('chungam')) matchesBranch = bStr.includes('chungam');
       else if (effectiveScope.includes('mongam')) matchesBranch = bStr.includes('mongam');
-      else if (effectiveScope.includes('feroke')) matchesBranch = bStr.includes('feroke');
-      else if (effectiveScope.includes('pulikkal')) matchesBranch = bStr.includes('pulikkal');
+      else if (effectiveScope.includes('feroke') && !effectiveScope.includes('ganapath')) matchesBranch = bStr.includes('feroke') && !bStr.includes('ganapath');
+      else if (effectiveScope.includes('pulikkal') || effectiveScope.includes('head office')) matchesBranch = (bStr.includes('pulikkal') || bStr.includes('head office')) && !bStr.includes('kick') && !bStr.includes('ladies') && !bStr.includes('ledies') && !bStr.includes('fittnaes');
       else matchesBranch = bStr.includes(effectiveScope);
     }
 
     const matchesForm = filterFormType === 'ALL' || formCat === filterFormType;
-    const matchesBelt = filterBelt === 'ALL' || (r.current_belt && r.current_belt.toLowerCase().includes(filterBelt.toLowerCase())) || (r.target_belt && r.target_belt.toLowerCase().includes(filterBelt.toLowerCase()));
+    const beltFilterNorm = filterBelt.toLowerCase().replace('-', ' ').trim();
+    const matchesBelt = filterBelt === 'ALL' ||
+      (r.current_belt && (r.current_belt.toLowerCase().includes(filterBelt.toLowerCase()) || r.current_belt.toLowerCase().replace('-', ' ').includes(beltFilterNorm))) ||
+      (r.target_belt && (r.target_belt.toLowerCase().includes(filterBelt.toLowerCase()) || r.target_belt.toLowerCase().replace('-', ' ').includes(beltFilterNorm)));
     const matchesPayment = filterPayment === 'ALL' || (filterPayment === 'Paid / Verified' ? r.payment_status?.includes('Paid') : !r.payment_status?.includes('Paid'));
     // If user is searching by text, search across ALL cadets automatically so no candidate is hidden
     const matchesSource = (searchTerm && searchTerm.trim().length > 0) || filterSource === 'ALL' || (filterSource === 'SUBMITTED_ONLY' ? !r.isAcademyCadet : true);
@@ -1329,19 +1346,19 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
         });
 
         if (examStatus === 'Passed' && stId) {
-          await fetch(`${API_ROOT}/students/${stId}/`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ current_belt: c.target_belt })
+          await updateStudent(stId, {
+            current_belt: c.target_belt,
+            branch_id: realStudent?.branch_id || realStudent?.branch,
+            branch_name: realStudent?.branch_name || c.branch_name
           });
         }
       } else {
         if (examStatus === 'Passed') {
           if (stId) {
-            await fetch(`${API_ROOT}/students/${stId}/`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ current_belt: c.target_belt })
+            await updateStudent(stId, {
+              current_belt: c.target_belt,
+              branch_id: realStudent?.branch_id || realStudent?.branch,
+              branch_name: realStudent?.branch_name || c.branch_name
             });
           }
 
@@ -1608,9 +1625,19 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
             className="px-2.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-gray-800 text-xs focus:border-red-500 focus:outline-none font-medium truncate"
           >
             <option value="ALL">All Branches</option>
-            <option value="Pulikkal Main Dojo">Pulikkal Dojo</option>
-            <option value="Chungam Branch Dojo">Chungam Dojo</option>
-            <option value="Mongam Branch Dojo">Mongam Dojo</option>
+            {branchesList.length > 0 ? (
+              branchesList
+                .filter(b => !String(b.name || '').toLowerCase().includes('kick') && !String(b.name || '').toLowerCase().includes('ledies') && !String(b.name || '').toLowerCase().includes('ladies'))
+                .map(b => (
+                  <option key={b.id || b.name} value={b.name}>{b.name}</option>
+                ))
+            ) : (
+              <>
+                <option value="Pulikkal Branch (Head Office)">Pulikkal Dojo</option>
+                <option value="Chungam Branch">Chungam Dojo</option>
+                <option value="Feroke Branch">Feroke Dojo</option>
+              </>
+            )}
           </select>
 
           <select

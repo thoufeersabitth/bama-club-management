@@ -39,25 +39,55 @@ const BLOOD_GROUP_OPTIONS = ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'];
 
 export const resolveStudentProgram = (st) => {
   if (!st) return 'Karate (Shotokan)';
+
+  // Non-Karate belt/discipline identifiers ALWAYS outrank default 'Karate (Shotokan)'
+  const rawBelt = String(st.currentBelt || st.current_belt || '').trim();
+  const beltLow = rawBelt.toLowerCase();
+  if (beltLow.includes('kick')) return 'Kick Boxing';
+  if (beltLow.includes('box')) return 'Boxing';
+  if (beltLow.includes('fit')) return 'Fitness Training';
+  if (beltLow.includes('defense')) return 'Self Defense';
+  if (beltLow.includes('ladies')) return 'Ladies Special Batch';
+  if (beltLow.includes('personal')) return 'Personal Training (1-on-1)';
+
   const explicit = st.program || st.course || st.discipline;
-  if (explicit && String(explicit).trim() !== '' && explicit !== 'undefined' && explicit !== 'null') {
+  const expLow = explicit ? String(explicit).toLowerCase().trim() : '';
+  if (explicit && expLow !== '' && expLow !== 'undefined' && expLow !== 'null' && !expLow.includes('karate')) {
     return explicit;
   }
 
+  const branchStr = String(st.branch_name || st.branchName || st.branch_detail?.name || (typeof st.branch === 'object' ? st.branch?.name : st.branch) || '').toLowerCase();
+  if (branchStr.includes('kick')) return 'Kick Boxing';
+  if (branchStr.includes('ledies') || branchStr.includes('ladies') || branchStr.includes('fittnaes')) return 'Fitness Training';
+
   const shiftStr = String(st.shift || '').toLowerCase();
   if (shiftStr.includes('personal')) return 'Personal Training (1-on-1)';
-  if (shiftStr.includes('ladies')) return 'Ladies Special Batch';
+  if (shiftStr.includes('ladies') || shiftStr.includes('ledies')) return 'Ladies Special Batch';
   if (shiftStr.includes('kick')) return 'Kick Boxing';
   if (shiftStr.includes('box')) return 'Boxing';
-  if (shiftStr.includes('fitness')) return 'Fitness Training';
+  if (shiftStr.includes('fit')) return 'Fitness Training';
   if (shiftStr.includes('defense')) return 'Self Defense';
   if (shiftStr.includes('karate')) return 'Karate (Shotokan)';
 
-  const rawBelt = String(st.currentBelt || st.current_belt || '').toLowerCase().trim();
-  const hasRealBelt = rawBelt && !['no belt', 'no_belt', 'no-belt', 'n/a', 'none', 'null', 'undefined', ''].includes(rawBelt);
-  if (hasRealBelt) return 'Karate (Shotokan)';
-
   return 'Karate (Shotokan)';
+};
+
+export const normalizeKarateBeltName = (rawBelt) => {
+  const b = String(rawBelt || '').trim();
+  if (!b) return 'White Belt';
+  const low = b.toLowerCase();
+  if (low.includes('white')) return 'White Belt';
+  if (low.includes('yellow')) return 'Yellow Belt';
+  if (low.includes('orange')) return 'Orange Belt';
+  if (low.includes('green')) return 'Green Belt';
+  if (low.includes('blue')) return 'Blue Belt';
+  if (low.includes('purple')) return 'Purple Belt';
+  if ((low.includes('brown') && low.includes('4')) || low.includes('4th kyu')) return 'Brown 4';
+  if ((low.includes('brown') && low.includes('3')) || low.includes('3rd kyu')) return 'Brown 3';
+  if ((low.includes('brown') && low.includes('2')) || low.includes('2nd kyu')) return 'Brown 2';
+  if ((low.includes('brown') && low.includes('1')) || low.includes('1st kyu')) return 'Brown 1';
+  if (low.includes('black') || low.includes('dan')) return 'Black Belt';
+  return b;
 };
 
 export const NEXT_BELT_PROGRESSION = {
@@ -1455,7 +1485,9 @@ export default function StudentManagement() {
     const courseProg = resolveStudentProgram(student);
     const isKarate = courseProg.toLowerCase().includes('karate');
     const rawBelt = String(student.currentBelt || student.current_belt || '').trim();
-    const resolvedBelt = isKarate ? (rawBelt && rawBelt !== 'No Belt' ? rawBelt : 'White Belt') : 'No Belt';
+    const resolvedBelt = isKarate
+      ? (rawBelt && !['no belt', 'no_belt', 'no-belt', 'n/a', 'none'].includes(rawBelt.toLowerCase()) ? normalizeKarateBeltName(rawBelt) : 'White Belt')
+      : courseProg;
 
     const branchShifts = getDynamicShiftOptions(exactBranchName, courseProg, branchesList);
     const resolvedShift = student.shift || (branchShifts.length > 0 ? branchShifts[0] : 'Evening Batch (5:00 PM - 7:00 PM)');
@@ -4324,6 +4356,9 @@ export default function StudentManagement() {
                       {BELT_LEVELS.map(b => (
                         <option key={b.name} value={b.name}>{b.name}</option>
                       ))}
+                      {editingStudent.currentBelt && !BELT_LEVELS.some(b => b.name === editingStudent.currentBelt) && (
+                        <option value={editingStudent.currentBelt}>{editingStudent.currentBelt}</option>
+                      )}
                     </select>
                   </div>
                 ) : (
@@ -5030,6 +5065,9 @@ export default function StudentManagement() {
                       {BELT_LEVELS.map(b => (
                         <option key={b.name} value={b.name}>{b.name}</option>
                       ))}
+                      {editingStudent.currentBelt && !BELT_LEVELS.some(b => b.name === editingStudent.currentBelt) && (
+                        <option value={editingStudent.currentBelt}>{editingStudent.currentBelt}</option>
+                      )}
                     </select>
                   </div>
                 ) : (
@@ -5130,7 +5168,17 @@ export default function StudentManagement() {
                     );
                     const bName = matchedB ? matchedB.name : selectedName;
                     const bId = matchedB ? matchedB.id : selectedName;
-                    const bShifts = getDynamicShiftOptions(bName, editingStudent.program || 'Karate (Shotokan)', branchesList);
+                    const bNameLow = String(bName || '').toLowerCase();
+                    let nextProg = editingStudent.program || 'Karate (Shotokan)';
+                    let nextBelt = editingStudent.currentBelt || editingStudent.current_belt || 'White Belt';
+                    if (bNameLow.includes('kick')) {
+                      nextProg = 'Kick Boxing';
+                      nextBelt = 'Kick Boxing';
+                    } else if (bNameLow.includes('ledies') || bNameLow.includes('ladies') || bNameLow.includes('fittnaes')) {
+                      nextProg = 'Fitness Training';
+                      nextBelt = 'Fitness Training';
+                    }
+                    const bShifts = getDynamicShiftOptions(bName, nextProg, branchesList);
                     setEditingStudent(prev => ({
                       ...prev,
                       branch: bName,
@@ -5138,6 +5186,10 @@ export default function StudentManagement() {
                       branch_name: bName,
                       branchName: bName,
                       dojo_branch: bName,
+                      program: nextProg,
+                      course: nextProg,
+                      currentBelt: nextBelt,
+                      current_belt: nextBelt,
                       shift: bShifts.length > 0 ? bShifts[0] : prev.shift
                     }));
                   }}

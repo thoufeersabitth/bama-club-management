@@ -27,7 +27,7 @@ export const SUPABASE_CONFIG = {
 };
 
 // Automatic one-time cache purge for clean roster deduplication & branch sync
-export const BAMA_DATA_VERSION = 'v18_exam_batch_archive_feature';
+export const BAMA_DATA_VERSION = 'v19_belt_branch_kb_permanent_fix';
 if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
   try {
     if (localStorage.getItem('bama_data_version') !== BAMA_DATA_VERSION) {
@@ -811,20 +811,8 @@ export const getBranchFeeSettings = (branchIdOrName, branchesList = [], programN
 // Universal intelligent resolver for student course / discipline
 export const resolveDiscipline = (st) => {
   if (!st) return 'Karate (Shotokan)';
-  
-  const explicit = st.program || st.course || st.discipline;
-  if (explicit && String(explicit).trim() !== '' && explicit !== 'undefined' && explicit !== 'null') {
-    const expLow = String(explicit).toLowerCase().trim();
-    if (expLow.includes('kick')) return 'Kick Boxing';
-    if (expLow.includes('box')) return 'Boxing';
-    if (expLow.includes('fit')) return 'Fitness Training';
-    if (expLow.includes('defense')) return 'Self Defense';
-    if (expLow.includes('ladies')) return 'Ladies Special Batch';
-    if (expLow.includes('personal')) return 'Personal Training (1-on-1)';
-    if (expLow.includes('karate')) return 'Karate (Shotokan)';
-    return explicit;
-  }
 
+  // Non-Karate belt/discipline identifiers ALWAYS outrank default 'Karate (Shotokan)'
   const rawBelt = String(st.currentBelt || st.current_belt || '').trim();
   const beltLow = rawBelt.toLowerCase();
   if (beltLow.includes('kick')) return 'Kick Boxing';
@@ -834,23 +822,39 @@ export const resolveDiscipline = (st) => {
   if (beltLow.includes('ladies')) return 'Ladies Special Batch';
   if (beltLow.includes('personal')) return 'Personal Training (1-on-1)';
 
+  const explicit = st.program || st.course || st.discipline;
+  const expLow = explicit ? String(explicit).toLowerCase().trim() : '';
+  if (explicit && expLow !== '' && expLow !== 'undefined' && expLow !== 'null' && !expLow.includes('karate')) {
+    if (expLow.includes('kick')) return 'Kick Boxing';
+    if (expLow.includes('box')) return 'Boxing';
+    if (expLow.includes('fit')) return 'Fitness Training';
+    if (expLow.includes('defense')) return 'Self Defense';
+    if (expLow.includes('ladies')) return 'Ladies Special Batch';
+    if (expLow.includes('personal')) return 'Personal Training (1-on-1)';
+    return explicit;
+  }
+
+  const branchStr = String(st.branch_name || st.branchName || st.branch_detail?.name || (typeof st.branch === 'object' ? st.branch?.name : st.branch) || '').toLowerCase();
+  if (branchStr.includes('kick')) return 'Kick Boxing';
+  if (branchStr.includes('ledies') || branchStr.includes('ladies') || branchStr.includes('fittnaes')) return 'Fitness Training';
+
   const shiftStr = String(st.shift || '').toLowerCase();
   if (shiftStr.includes('personal')) return 'Personal Training (1-on-1)';
-  if (shiftStr.includes('ladies')) return 'Ladies Special Batch';
+  if (shiftStr.includes('ladies') || shiftStr.includes('ledies')) return 'Ladies Special Batch';
   if (shiftStr.includes('kick')) return 'Kick Boxing';
   if (shiftStr.includes('box')) return 'Boxing';
   if (shiftStr.includes('fit')) return 'Fitness Training';
   if (shiftStr.includes('defense')) return 'Self Defense';
-  if (shiftStr.includes('karate')) return 'Karate (Shotokan)';
 
   const medNotes = String(st.medicalNotes || st.medical_notes || '');
   if (medNotes.includes('[PROGRAM:')) {
     const matched = medNotes.match(/\[PROGRAM:([^\]]+)\]/);
-    if (matched && matched[1]) return matched[1].trim();
+    if (matched && matched[1] && !matched[1].toLowerCase().includes('karate')) {
+      return matched[1].trim();
+    }
   }
 
-  const branchStr = String(st.branch_name || st.branchName || (typeof st.branch === 'object' ? st.branch?.name : st.branch) || '').toLowerCase();
-  if (branchStr.includes('kick')) return 'Kick Boxing';
+  if (expLow.includes('karate') || shiftStr.includes('karate')) return 'Karate (Shotokan)';
 
   return 'Karate (Shotokan)';
 };
@@ -1089,10 +1093,12 @@ let _schedulesCacheTime = 0;
 const CACHE_TTL_MS = 60000; // 60 seconds fast cache
 
 
-// Authoritative BAMA Branches UUID Map for PostgreSQL Integrity
+// Authoritative BAMA Branches UUID Map for PostgreSQL Integrity (specific sub-branches BEFORE 'pulikkal')
 export const AUTHORITATIVE_BRANCH_UUIDS = {
-  'pulikkal': 'c6602171-1875-4e80-ae06-ccdaf8dd3d2e',
-  'head office': 'c6602171-1875-4e80-ae06-ccdaf8dd3d2e',
+  'kick boxing': '3bf0add8-00bb-4de3-afa7-0ae857a81daa',
+  'ledies': '18c3b2f2-cbb1-4b87-a780-183cc42324dd',
+  'ladies': '18c3b2f2-cbb1-4b87-a780-183cc42324dd',
+  'fittnaes': '18c3b2f2-cbb1-4b87-a780-183cc42324dd',
   'chungam': 'e2dd8c32-3073-44f7-9e8b-0143bfa76a86',
   'airport': '6eccd83a-471e-49cf-b6f6-40d0ea7d5e32',
   'koonol': '4d38ae92-3eff-4eeb-b244-9b19dd0de186',
@@ -1106,7 +1112,8 @@ export const AUTHORITATIVE_BRANCH_UUIDS = {
   'gmlp': '182c10b2-dafd-4300-bc25-e1748675cbda',
   'chanda': 'f1e4df64-aee9-4fdd-9958-b0555e8b08fe',
   'gmup': 'f1e4df64-aee9-4fdd-9958-b0555e8b08fe',
-  'kick boxing': '3bf0add8-00bb-4de3-afa7-0ae857a81daa'
+  'pulikkal': 'c6602171-1875-4e80-ae06-ccdaf8dd3d2e',
+  'head office': 'c6602171-1875-4e80-ae06-ccdaf8dd3d2e'
 };
 
 export const resolveAuthoritativeBranchId = (branchInput) => {
@@ -1601,7 +1608,7 @@ export const updateStudent = async (id, data) => {
 
   const rawBranchId = data.branch_id || data.branchId || (typeof data.branch === 'object' ? data.branch?.id : (typeof data.branch === 'string' && data.branch.includes('-') ? data.branch : null));
   const existingBranchId = existing.branch_id || existing.branchId || (typeof existing.branch === 'object' ? existing.branch?.id : (typeof existing.branch === 'string' && existing.branch.includes('-') ? existing.branch : null));
-  const resolvedBranchId = rawBranchId || existingBranchId || resolvedBranchName;
+  const resolvedBranchId = resolveAuthoritativeBranchId(rawBranchId || resolvedBranchName || existingBranchId);
 
   const updatedFeeAmount = data.fee_amount !== undefined ? Math.max(0, parseInt(data.fee_amount) || 0) : (data.feeAmount !== undefined ? Math.max(0, parseInt(data.feeAmount) || 0) : (existing.feeAmount || 500));
   const updatedAdmissionFee = data.admission_fee !== undefined ? Math.max(0, parseInt(data.admission_fee) || 0) : (data.admissionFee !== undefined ? Math.max(0, parseInt(data.admissionFee) || 0) : (existing.admissionFee || 1000));

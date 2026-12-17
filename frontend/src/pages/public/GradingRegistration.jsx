@@ -32,6 +32,24 @@ export const NEXT_BELT_PROGRESSION_MAP = {
   'Black Belt (1st Dan)': '2nd Dan Candidate'
 };
 
+export const normalizePresentBeltForForm = (rawBelt) => {
+  const b = String(rawBelt || '').trim();
+  if (!b) return 'White Belt';
+  const low = b.toLowerCase();
+  if (low.includes('white')) return 'White Belt';
+  if (low.includes('yellow')) return 'Yellow Belt';
+  if (low.includes('orange')) return 'Orange Belt';
+  if (low.includes('green')) return 'Green Belt';
+  if (low.includes('blue')) return 'Blue Belt';
+  if (low.includes('purple')) return 'Purple Belt';
+  if ((low.includes('brown') && low.includes('4')) || low.includes('4th kyu')) return 'Brown Belt (4th Kyu)';
+  if ((low.includes('brown') && low.includes('3')) || low.includes('3rd kyu')) return 'Brown Belt (3rd Kyu)';
+  if ((low.includes('brown') && low.includes('2')) || low.includes('2nd kyu')) return 'Brown Belt (2nd Kyu)';
+  if ((low.includes('brown') && low.includes('1')) || low.includes('1st kyu')) return 'Brown Belt (1st Kyu)';
+  if (low.includes('black') || low.includes('dan')) return 'Black Belt (1st Dan)';
+  return b;
+};
+
 export const getNextTargetBelt = (currentBelt) => {
   if (!currentBelt) return 'Yellow Belt';
   if (NEXT_BELT_PROGRESSION_MAP[currentBelt]) {
@@ -44,10 +62,10 @@ export const getNextTargetBelt = (currentBelt) => {
   if (currLower.includes('green')) return 'Blue Belt';
   if (currLower.includes('blue')) return 'Purple Belt';
   if (currLower.includes('purple')) return 'Brown Belt (4th Kyu)';
-  if (currLower.includes('brown-4') || currLower.includes('4th kyu')) return 'Brown Belt (3rd Kyu)';
-  if (currLower.includes('brown-3') || currLower.includes('3rd kyu')) return 'Brown Belt (2nd Kyu)';
-  if (currLower.includes('brown-2') || currLower.includes('2nd kyu')) return 'Brown Belt (1st Kyu)';
-  if (currLower.includes('brown-1') || currLower.includes('1st kyu')) return 'Black Belt (1st Dan)';
+  if ((currLower.includes('brown') && currLower.includes('4')) || currLower.includes('4th kyu')) return 'Brown Belt (3rd Kyu)';
+  if ((currLower.includes('brown') && currLower.includes('3')) || currLower.includes('3rd kyu')) return 'Brown Belt (2nd Kyu)';
+  if ((currLower.includes('brown') && currLower.includes('2')) || currLower.includes('2nd kyu')) return 'Brown Belt (1st Kyu)';
+  if ((currLower.includes('brown') && currLower.includes('1')) || currLower.includes('1st kyu')) return 'Black Belt (1st Dan)';
   if (currLower.includes('black') || currLower.includes('dan')) return '2nd Dan Candidate';
   return 'Yellow Belt';
 };
@@ -195,8 +213,26 @@ export default function GradingRegistration() {
 
   const selectStudentFromMultiple = (data) => {
     if (!data) return;
-    const currentBelt = data.current_belt || data.belt || data.currentBelt || 'White Belt';
-    const nextTarget = data.target_belt || getNextTargetBelt(currentBelt);
+    const rawBeltInput = data.current_belt || data.belt || data.currentBelt || '';
+    const rawProgLow = String(data.program || data.course || '').toLowerCase();
+    const rawShiftLow = String(data.shift || '').toLowerCase();
+    const rawBrLow = String(data.branch_name || '').toLowerCase();
+    const isNonKarate = (
+      ['kick', 'box', 'fit', 'defense', 'ladies', 'personal'].some(t => rawBeltInput.toLowerCase().includes(t)) ||
+      rawShiftLow.includes('kick') || rawBrLow.includes('kick') ||
+      (rawProgLow && !rawProgLow.includes('karate'))
+    );
+    if (isNonKarate) {
+      setVerifiedStudent(null);
+      setLookupMessage({
+        type: 'error',
+        text: `⚠️ ${data.student_name || data.name} is enrolled in Kick Boxing / Non-Karate Fitness batch (${data.branch_name || rawBeltInput}), not Karate Belt Grading.`
+      });
+      return;
+    }
+
+    const currentBelt = normalizePresentBeltForForm(rawBeltInput || 'White Belt');
+    const nextTarget = data.target_belt ? normalizePresentBeltForForm(data.target_belt) : getNextTargetBelt(currentBelt);
     const calcFee = getFeeForBelt(nextTarget, beltFeeMap);
 
     setVerifiedStudent(data);
@@ -983,6 +1019,7 @@ export default function GradingRegistration() {
                   <option value="Brown Belt (3rd Kyu)">Brown Belt (3rd Kyu)</option>
                   <option value="Brown Belt (2nd Kyu)">Brown Belt (2nd Kyu)</option>
                   <option value="Brown Belt (1st Kyu)">Brown Belt (1st Kyu)</option>
+                  <option value="Black Belt (1st Dan)">Black Belt (1st Dan)</option>
                 </select>
               </div>
 
