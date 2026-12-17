@@ -6,7 +6,7 @@ import {
 import GradingFormPrint from '../../components/grading/GradingFormPrint';
 import ExamFeeReceipt from '../../components/grading/ExamFeeReceipt';
 import { BamaPrintPortal, triggerBamaPrint } from '../../utils/bamaPrint';
-import { fetchStudents, updateStudent, invalidateStudentsCache, saveStoredStudents, openWhatsApp, fetchBeltExamFeesBackend, saveBeltExamFeesBackend, getBranchNameFromShift, resolveDiscipline, fetchBranches, getStandardBranchName } from '../../services/api';
+import { fetchStudents, updateStudent, invalidateStudentsCache, saveStoredStudents, openWhatsApp, fetchBeltExamFeesBackend, saveBeltExamFeesBackend, fetchExamScheduleSettingsBackend, saveExamScheduleSettingsBackend, getBranchNameFromShift, resolveDiscipline, fetchBranches, getStandardBranchName } from '../../services/api';
 import { calculateAgeFromDOB, isPlaceholderText, normalizeDobToISO, matchStudentSearch } from '../../utils/studentValidation';
 import { useAuth } from '../../context/AuthContext';
 
@@ -46,6 +46,7 @@ export const saveStoredBeltFees = async (newMap) => {
   } catch (e) {
     console.warn('Backend belt fee sync deferred:', e);
   }
+  return true;
 };
 
 // Payment Status Overrides Persistence (Waterproof Tier 2)
@@ -99,12 +100,12 @@ export const getFeeForBelt = (beltName, customMap = null) => {
   if (targetLower.includes('green')) return Number(currentMap['Green Belt'] ?? 1500);
   if (targetLower.includes('blue')) return Number(currentMap['Blue Belt'] ?? 1700);
   if (targetLower.includes('purple')) return Number(currentMap['Purple Belt'] ?? 1800);
-  if (targetLower.includes('brown-1') || targetLower.includes('1st kyu')) return Number(currentMap['Brown Belt (1st Kyu)'] ?? 2200);
-  if (targetLower.includes('brown-2') || targetLower.includes('2nd kyu')) return Number(currentMap['Brown Belt (2nd Kyu)'] ?? 2100);
-  if (targetLower.includes('brown-3') || targetLower.includes('3rd kyu')) return Number(currentMap['Brown Belt (3rd Kyu)'] ?? 2000);
+  if ((targetLower.includes('brown') && targetLower.includes('1')) || targetLower.includes('1st kyu')) return Number(currentMap['Brown Belt (1st Kyu)'] ?? 2200);
+  if ((targetLower.includes('brown') && targetLower.includes('2')) || targetLower.includes('2nd kyu')) return Number(currentMap['Brown Belt (2nd Kyu)'] ?? 2100);
+  if ((targetLower.includes('brown') && targetLower.includes('3')) || targetLower.includes('3rd kyu')) return Number(currentMap['Brown Belt (3rd Kyu)'] ?? 2000);
   if (targetLower.includes('brown')) return Number(currentMap['Brown Belt (4th Kyu)'] ?? 1900);
-  if (targetLower.includes('black') || targetLower.includes('1st dan')) return Number(currentMap['Black Belt (1st Dan)'] ?? 2500);
   if (targetLower.includes('2nd dan')) return Number(currentMap['2nd Dan Candidate'] ?? 3000);
+  if (targetLower.includes('black') || targetLower.includes('1st dan') || targetLower.includes('dan')) return Number(currentMap['Black Belt (1st Dan)'] ?? 2500);
   return 1100;
 };
 
@@ -161,7 +162,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
   const [unpaidBulkList, setUnpaidBulkList] = useState([]);
 
   useEffect(() => {
-    // 1. Fetch latest master belt exam fees from backend cms-config
+    // 1. Sync Master Belt Exam Fees between Cloud (cms-config) & LocalStorage
     fetchBeltExamFeesBackend().then(backendFees => {
       if (backendFees && typeof backendFees === 'object' && Object.keys(backendFees).length > 0) {
         const merged = { ...DEFAULT_BELT_FEE_MAP, ...backendFees };
@@ -169,6 +170,51 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
         try {
           localStorage.setItem('bama_belt_fee_settings', JSON.stringify(merged));
         } catch (e) {}
+      } else {
+        // Push any locally configured custom fees up to cloud automatically
+        try {
+          const localRaw = localStorage.getItem('bama_belt_fee_settings');
+          if (localRaw) {
+            const parsed = JSON.parse(localRaw);
+            if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+              saveBeltExamFeesBackend({ ...DEFAULT_BELT_FEE_MAP, ...parsed }).catch(() => {});
+            }
+          }
+        } catch (e) {}
+      }
+    }).catch(() => {});
+
+    // 2. Sync Exam Schedule & Examiner Settings between Cloud (cms-config) & LocalStorage
+    fetchExamScheduleSettingsBackend().then(backendSched => {
+      if (backendSched && backendSched.date) {
+        const d = backendSched.date || '28 November 2026 (Saturday)';
+        const t = backendSched.time || '09:00 AM onwards';
+        const v = backendSched.venue || 'Respective Branch Dojo';
+        const n = backendSched.name || 'Sensei Abdul Nafih';
+        const ti = backendSched.title || 'Chief Examiner & Technical Director, B.A.M.A.';
+        setExamDate(d);
+        setExamTime(t);
+        setExamVenue(v);
+        setExaminerName(n);
+        setExaminerTitle(ti);
+        try {
+          localStorage.setItem('bama_exam_date', d);
+          localStorage.setItem('bama_exam_time', t);
+          localStorage.setItem('bama_exam_venue', v);
+          localStorage.setItem('bama_examiner_name', n);
+          localStorage.setItem('bama_examiner_title', ti);
+        } catch (e) {}
+      } else {
+        const localDate = localStorage.getItem('bama_exam_date');
+        if (localDate && localDate !== '28 November 2026 (Saturday)') {
+          saveExamScheduleSettingsBackend({
+            date: localDate,
+            time: localStorage.getItem('bama_exam_time') || '09:00 AM onwards',
+            venue: localStorage.getItem('bama_exam_venue') || 'Respective Branch Dojo',
+            name: localStorage.getItem('bama_examiner_name') || 'Sensei Abdul Nafih',
+            title: localStorage.getItem('bama_examiner_title') || 'Chief Examiner & Technical Director, B.A.M.A.'
+          }).catch(() => {});
+        }
       }
     }).catch(() => {});
 
@@ -370,7 +416,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
     setShowScheduleSettingsModal(true);
   };
 
-  const handleSaveExamScheduleSettings = () => {
+  const handleSaveExamScheduleSettings = async () => {
     const cleanDate = tempSchedule.date.trim() || '28 November 2026 (Saturday)';
     const cleanTime = tempSchedule.time.trim() || '09:00 AM onwards';
     const cleanVenue = tempSchedule.venue.trim() || 'Respective Branch Dojo';
@@ -389,8 +435,20 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
     setExaminerName(cleanName);
     setExaminerTitle(cleanTitle);
 
+    const synced = await saveExamScheduleSettingsBackend({
+      date: cleanDate,
+      time: cleanTime,
+      venue: cleanVenue,
+      name: cleanName,
+      title: cleanTitle
+    });
+
     setShowScheduleSettingsModal(false);
-    alert('✅ Exam Schedule & Examiner details saved successfully! All receipts & forms updated.');
+    alert(
+      synced
+        ? '✅ Exam Date, Time & Examiner details saved & synced across all phones & public links!'
+        : '⚠️ Saved locally, but cloud sync had a connection issue. Please try saving again when online.'
+    );
   };
 
   // Open Single Candidate Print & Receipt Center
@@ -2297,8 +2355,9 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
                       <input
                         type="number"
                         value={currentFee}
+                        onWheel={(e) => e.target.blur()}
                         onChange={(e) => {
-                          const val = parseInt(e.target.value) || 0;
+                          const val = Math.max(0, parseInt(e.target.value, 10) || 0);
                           setBeltFeeSettings({ ...beltFeeSettings, [beltName]: val });
                         }}
                         className="w-full bg-white border border-gray-300 rounded-xl px-3 py-1.5 text-gray-900 font-black text-sm font-mono text-right focus:border-amber-500 focus:outline-none shadow-sm"
@@ -2307,7 +2366,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
 
                     {/* Quick Presets */}
                     <div className="flex flex-wrap items-center gap-1 pt-1.5 border-t border-gray-200/60">
-                      {[500, 600, 700, 800, 1000, 1200, 1500, 2000].map(amt => (
+                      {[1000, 1200, 1500, 2000, 2500, 3000, 3500, 4500].map(amt => (
                         <button
                           key={amt}
                           type="button"
@@ -2344,9 +2403,17 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
                 <button
                   type="button"
                   onClick={async () => {
-                    await saveStoredBeltFees(beltFeeSettings);
+                    try {
+                      localStorage.setItem('bama_belt_fee_settings', JSON.stringify(beltFeeSettings));
+                      window.dispatchEvent(new Event('bama_belt_fees_updated'));
+                    } catch (e) {}
+                    const ok = await saveBeltExamFeesBackend(beltFeeSettings);
                     setShowBeltFeeModal(false);
-                    alert('✓ Master Belt Promotion Exam Fees updated & synced to cloud backend system-wide!');
+                    alert(
+                      ok
+                        ? '✓ Master Belt Promotion Exam Fees updated & synced to cloud backend across all devices!'
+                        : '⚠️ Saved locally on this device, but cloud sync failed. Please check internet and save again so parents see the updated fee.'
+                    );
                   }}
                   className="px-6 py-2 bg-gradient-to-r from-amber-600 via-amber-600 to-amber-700 hover:from-amber-500 hover:to-amber-600 text-white font-black rounded-xl text-xs shadow-lg shadow-amber-600/25 flex items-center gap-2 transform hover:-translate-y-0.5 transition cursor-pointer"
                 >

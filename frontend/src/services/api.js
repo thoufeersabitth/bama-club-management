@@ -27,7 +27,7 @@ export const SUPABASE_CONFIG = {
 };
 
 // Automatic one-time cache purge for clean roster deduplication & branch sync
-export const BAMA_DATA_VERSION = 'v19_belt_branch_kb_permanent_fix';
+export const BAMA_DATA_VERSION = 'v20_exam_date_fee_cloud_sync';
 if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
   try {
     if (localStorage.getItem('bama_data_version') !== BAMA_DATA_VERSION) {
@@ -4276,20 +4276,48 @@ export const fetchBeltExamFeesBackend = async () => {
 export const saveBeltExamFeesBackend = async (feesMap) => {
   if (!feesMap || typeof feesMap !== 'object') return false;
   try {
-    const existingRes = await fetch(`https://bama-club-backend.fly.dev/api/cms-config/?_t=${Date.now()}`, {
-      headers: { 'Accept': 'application/json' },
-      cache: 'no-store'
-    });
-    const existingData = existingRes.ok ? await existingRes.json() : {};
-    const updatedData = { ...existingData, belt_exam_fees: feesMap };
     const res = await fetch('https://bama-club-backend.fly.dev/api/cms-config/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify(updatedData)
+      body: JSON.stringify({ belt_exam_fees: feesMap })
     });
     return res.ok;
   } catch (e) {
     console.error('Failed to sync belt exam fees to backend cms-config:', e);
+    return false;
+  }
+};
+
+export const fetchExamScheduleSettingsBackend = async () => {
+  try {
+    const res = await fetch(`https://bama-club-backend.fly.dev/api/cms-config/?_t=${Date.now()}`, {
+      headers: { 'Accept': 'application/json' },
+      cache: 'no-store'
+    });
+    if (res.ok) {
+      const json = await res.json();
+      const configData = json?.data || json || {};
+      if (configData.exam_schedule_settings && typeof configData.exam_schedule_settings === 'object') {
+        return configData.exam_schedule_settings;
+      }
+    }
+  } catch (e) {
+    console.warn('Failed to fetch exam schedule settings from backend:', e);
+  }
+  return null;
+};
+
+export const saveExamScheduleSettingsBackend = async (scheduleSettings) => {
+  if (!scheduleSettings || typeof scheduleSettings !== 'object') return false;
+  try {
+    const res = await fetch('https://bama-club-backend.fly.dev/api/cms-config/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({ exam_schedule_settings: scheduleSettings })
+    });
+    return res.ok;
+  } catch (e) {
+    console.error('Failed to sync exam schedule settings to backend cms-config:', e);
     return false;
   }
 };

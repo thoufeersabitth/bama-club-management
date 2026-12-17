@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { fetchStudents, fetchBranches, fetchBeltExamFeesBackend } from '../../services/api';
+import { fetchStudents, fetchBranches, fetchBeltExamFeesBackend, fetchExamScheduleSettingsBackend } from '../../services/api';
 import { INITIAL_BRANCHES } from '../../services/initialData';
 import { calculateAgeFromDOB, getTodayISO, isPlaceholderText, normalizeDobToISO } from '../../utils/studentValidation';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -80,6 +80,13 @@ export default function GradingRegistration() {
   const [lookupMessage, setLookupMessage] = useState(null);
   const [multipleMatches, setMultipleMatches] = useState([]);
   const [beltFeeMap, setBeltFeeMap] = useState(getStoredBeltFees());
+  const [examScheduleMeta, setExamScheduleMeta] = useState(() => ({
+    date: localStorage.getItem('bama_exam_date') || '',
+    time: localStorage.getItem('bama_exam_time') || '',
+    venue: localStorage.getItem('bama_exam_venue') || '',
+    name: localStorage.getItem('bama_examiner_name') || 'Sensei Abdul Nafih',
+    title: localStorage.getItem('bama_examiner_title') || 'Chief Examiner & Technical Director, B.A.M.A.'
+  }));
   const [allStudentsCache, setAllStudentsCache] = useState([]);
   const [branchesList, setBranchesList] = useState(INITIAL_BRANCHES);
   const [activeExamSchedule, setActiveExamSchedule] = useState(null);
@@ -113,7 +120,7 @@ export default function GradingRegistration() {
     return () => { isMounted = false; };
   }, [searchParams]);
 
-  // Listen to Belt Fee settings updates & fetch live fees from backend
+  // Listen to Belt Fee & Exam Schedule settings updates & fetch live values from backend
   useEffect(() => {
     fetchBeltExamFeesBackend().then(backendFees => {
       if (backendFees && typeof backendFees === 'object' && Object.keys(backendFees).length > 0) {
@@ -121,6 +128,26 @@ export default function GradingRegistration() {
         setBeltFeeMap(merged);
         try {
           localStorage.setItem('bama_belt_fee_settings', JSON.stringify(merged));
+        } catch (e) {}
+      }
+    }).catch(() => {});
+
+    fetchExamScheduleSettingsBackend().then(backendSched => {
+      if (backendSched && backendSched.date) {
+        setExamScheduleMeta(prev => ({
+          ...prev,
+          date: backendSched.date || prev.date,
+          time: backendSched.time || prev.time,
+          venue: backendSched.venue || prev.venue,
+          name: backendSched.name || prev.name,
+          title: backendSched.title || prev.title
+        }));
+        try {
+          if (backendSched.date) localStorage.setItem('bama_exam_date', backendSched.date);
+          if (backendSched.time) localStorage.setItem('bama_exam_time', backendSched.time);
+          if (backendSched.venue) localStorage.setItem('bama_exam_venue', backendSched.venue);
+          if (backendSched.name) localStorage.setItem('bama_examiner_name', backendSched.name);
+          if (backendSched.title) localStorage.setItem('bama_examiner_title', backendSched.title);
         } catch (e) {}
       }
     }).catch(() => {});
@@ -1301,20 +1328,12 @@ export default function GradingRegistration() {
                   <CreditCard className="w-5 h-5 text-amber-400" />
                   <span>4. EXAMINATION FEE & PAYMENT DETAILS</span>
                 </h2>
-                <p className="text-[11px] text-gray-400">Verify or edit your examination fee amount and choose payment mode.</p>
+                <p className="text-[11px] text-gray-400">Official examination fee configured by B.A.M.A. Academy for your target belt.</p>
               </div>
 
-              <div className="bg-black/90 border border-amber-400/80 px-4 py-2 rounded-xl flex items-center gap-3 shadow-md">
-                <span className="text-[10px] text-amber-400 font-bold uppercase block">EDIT EXAM FEE (₹):</span>
-                <input
-                  type="number"
-                  name="exam_fee"
-                  value={formData.exam_fee}
-                  onChange={handleChange}
-                  required
-                  min="0"
-                  className="w-28 text-right bg-gray-900 border border-amber-400 text-amber-400 font-black text-lg px-2.5 py-1 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400 font-mono shadow-xs"
-                />
+              <div className="bg-black/90 border border-amber-400/80 px-5 py-2.5 rounded-xl flex items-center gap-3 shadow-md">
+                <span className="text-[10px] text-amber-400 font-bold uppercase block">OFFICIAL EXAM FEE:</span>
+                <span className="text-amber-400 font-black text-xl font-mono">₹{formData.exam_fee}</span>
               </div>
             </div>
 
@@ -1458,7 +1477,7 @@ export default function GradingRegistration() {
                 <p>Fee Amount: <strong className="text-white font-mono">₹{submittedReg.exam_fee} ({submittedReg.payment_status})</strong></p>
                 <p className="col-span-2 text-amber-300 font-bold border-t border-gray-800/80 pt-2 flex items-center gap-1.5">
                   <Calendar className="w-3.5 h-3.5 text-red-500" />
-                  <span>Belt Exam Date: <strong className="text-white">{localStorage.getItem('bama_exam_date') || '28 November 2026 (Saturday)'}</strong></span>
+                  <span>Belt Exam Date: <strong className="text-white">{examScheduleMeta.date || activeExamSchedule?.exam_date || 'Scheduled Exam Date'}</strong></span>
                 </p>
               </div>
             </div>
@@ -1477,7 +1496,7 @@ export default function GradingRegistration() {
               <button
                 type="button"
                 onClick={() => {
-                  const examDateStr = localStorage.getItem('bama_exam_date') || '28 November 2026 (Saturday)';
+                  const examDateStr = examScheduleMeta.date || activeExamSchedule?.exam_date || 'Scheduled Exam Date';
                   const text = `*B.A.M.A. Color Belt Exam Registration Confirmation*\n\n` +
                     `Candidate: ${submittedReg.student_name}\n` +
                     `Reg No: ${submittedReg.registration_no}\n` +
@@ -1497,7 +1516,13 @@ export default function GradingRegistration() {
 
             {/* Dedicated 1-Page BAMA Print Portal Component */}
             <BamaPrintPortal>
-              <GradingFormPrint reg={submittedReg} />
+              <GradingFormPrint
+                reg={submittedReg}
+                examinerName={examScheduleMeta.name}
+                examinerTitle={examScheduleMeta.title}
+                examDate={examScheduleMeta.date || activeExamSchedule?.exam_date}
+                examVenue={examScheduleMeta.venue}
+              />
             </BamaPrintPortal>
           </div>
         </div>
