@@ -576,12 +576,8 @@ export const saveFeeSettingsBackend = async (settings) => {
   const safeDueDay = (!isNaN(dueDay) && dueDay >= 1 && dueDay <= 31) ? dueDay : DEFAULT_FEE_DUE_DAY;
 
   try {
-    // Persist fee_due_day in Fly.io GlobalCmsConfig (non-destructive merge on backend)
-    fetch('https://bama-club-backend.fly.dev/api/cms-config/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify({ fee_due_day: safeDueDay })
-    }).catch(() => {});
+    // Persist fee_due_day in Fly.io GlobalCmsConfig (non-destructive client-side merge)
+    mergeCmsConfigBackend({ fee_due_day: safeDueDay }).catch(() => {});
   } catch (e) {}
 
   try {
@@ -3946,9 +3942,9 @@ export const verifyDOBAndSetPassword = async (studentId, dobInput, newPassword) 
     };
     localStorage.setItem('bama_student_credentials', JSON.stringify(credsMap));
 
-    // Sync to backend cms-config
+    // Sync to backend cms-config safely without overwriting other settings
     try {
-      await api.post('/cms-config/', { student_credentials: credsMap });
+      await mergeCmsConfigBackend({ student_credentials: credsMap });
     } catch (e) {}
 
     return { success: true, student: st };
@@ -4273,19 +4269,35 @@ export const fetchBeltExamFeesBackend = async () => {
   return null;
 };
 
-export const saveBeltExamFeesBackend = async (feesMap) => {
-  if (!feesMap || typeof feesMap !== 'object') return false;
+export const mergeCmsConfigBackend = async (patchObj) => {
+  if (!patchObj || typeof patchObj !== 'object') return false;
   try {
-    const res = await fetch('https://bama-club-backend.fly.dev/api/cms-config/', {
+    const getRes = await fetch(`https://bama-club-backend.fly.dev/api/cms-config/?_t=${Date.now()}`, {
+      headers: { 'Accept': 'application/json' },
+      cache: 'no-store'
+    });
+    const raw = getRes.ok ? await getRes.json() : {};
+    const existing = (raw && raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data))
+      ? raw.data
+      : (raw && typeof raw === 'object' ? raw : {});
+    const { status: _ignoredStatus, ...cleanExisting } = existing;
+    const merged = { ...cleanExisting, ...patchObj };
+
+    const postRes = await fetch('https://bama-club-backend.fly.dev/api/cms-config/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify({ belt_exam_fees: feesMap })
+      body: JSON.stringify(merged)
     });
-    return res.ok;
+    return postRes.ok;
   } catch (e) {
-    console.error('Failed to sync belt exam fees to backend cms-config:', e);
+    console.error('Failed to merge cms-config on backend:', e);
     return false;
   }
+};
+
+export const saveBeltExamFeesBackend = async (feesMap) => {
+  if (!feesMap || typeof feesMap !== 'object') return false;
+  return mergeCmsConfigBackend({ belt_exam_fees: feesMap });
 };
 
 export const fetchExamScheduleSettingsBackend = async () => {
@@ -4309,16 +4321,6 @@ export const fetchExamScheduleSettingsBackend = async () => {
 
 export const saveExamScheduleSettingsBackend = async (scheduleSettings) => {
   if (!scheduleSettings || typeof scheduleSettings !== 'object') return false;
-  try {
-    const res = await fetch('https://bama-club-backend.fly.dev/api/cms-config/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify({ exam_schedule_settings: scheduleSettings })
-    });
-    return res.ok;
-  } catch (e) {
-    console.error('Failed to sync exam schedule settings to backend cms-config:', e);
-    return false;
-  }
+  return mergeCmsConfigBackend({ exam_schedule_settings: scheduleSettings });
 };
 
