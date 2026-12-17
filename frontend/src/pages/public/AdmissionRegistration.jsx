@@ -44,6 +44,9 @@ export default function AdmissionRegistration() {
     if (!matchedBranch && (queryProgram.toLowerCase().includes('kick') || queryBranch.toLowerCase().includes('kick'))) {
       matchedBranch = bList.find(b => b.name && b.name.toLowerCase().includes('kick'));
       matchedProg = 'Kick Boxing';
+    } else if (!matchedBranch && (queryProgram.toLowerCase().includes('fit') || queryBranch.toLowerCase().includes('ledies') || queryBranch.toLowerCase().includes('ladies'))) {
+      matchedBranch = bList.find(b => b.name && (b.name.toLowerCase().includes('ledies') || b.name.toLowerCase().includes('ladies') || b.name.toLowerCase().includes('fittnaes')));
+      matchedProg = 'Fitness Training';
     }
 
     if (!matchedBranch) {
@@ -53,6 +56,8 @@ export default function AdmissionRegistration() {
     const finalBranch = matchedBranch?.name || 'Pulikkal Branch (Head Office)';
     if (finalBranch.toLowerCase().includes('kick')) {
       matchedProg = 'Kick Boxing';
+    } else if (finalBranch.toLowerCase().includes('ledies') || finalBranch.toLowerCase().includes('ladies') || finalBranch.toLowerCase().includes('fittnaes')) {
+      matchedProg = 'Fitness Training';
     }
 
     const shifts = getDynamicShiftOptions(finalBranch, matchedProg, bList);
@@ -130,10 +135,13 @@ export default function AdmissionRegistration() {
   const calculateAge = (dobStr) => calculateAgeFromDOB(dobStr) ?? '';
 
   const handleBranchChange = (branchName) => {
+    const bLow = String(branchName || '').toLowerCase();
     let targetProg = formData.program;
-    if (branchName.toLowerCase().includes('kick') && !targetProg.toLowerCase().includes('kick')) {
+    if (bLow.includes('kick') && !targetProg.toLowerCase().includes('kick')) {
       targetProg = 'Kick Boxing';
-    } else if (!branchName.toLowerCase().includes('kick') && targetProg.toLowerCase().includes('kick')) {
+    } else if (bLow.includes('ledies') || bLow.includes('ladies') || bLow.includes('fittnaes')) {
+      targetProg = 'Fitness Training';
+    } else if (!bLow.includes('kick') && (targetProg.toLowerCase().includes('kick') || targetProg.toLowerCase().includes('fitness'))) {
       targetProg = 'Karate (Shotokan)';
     }
     const shifts = getDynamicShiftOptions(branchName, targetProg, branchesList);
@@ -146,10 +154,17 @@ export default function AdmissionRegistration() {
   };
 
   const handleProgramChange = (progName) => {
+    const pLow = String(progName || '').toLowerCase();
     let targetBranch = formData.branch;
-    if (progName.toLowerCase().includes('kick') && !targetBranch.toLowerCase().includes('kick')) {
+    if (pLow.includes('kick') && !targetBranch.toLowerCase().includes('kick')) {
       const kbBranch = branchesList.find(b => b.name && b.name.toLowerCase().includes('kick'));
       if (kbBranch) targetBranch = kbBranch.name;
+    } else if ((pLow.includes('fitness') || pLow.includes('ladies')) && !targetBranch.toLowerCase().includes('ledies') && !targetBranch.toLowerCase().includes('ladies')) {
+      const fitBranch = branchesList.find(b => b.name && (b.name.toLowerCase().includes('ledies') || b.name.toLowerCase().includes('ladies') || b.name.toLowerCase().includes('fittnaes')));
+      if (fitBranch) targetBranch = fitBranch.name;
+    } else if (pLow.includes('karate') && (targetBranch.toLowerCase().includes('kick') || targetBranch.toLowerCase().includes('ledies') || targetBranch.toLowerCase().includes('ladies'))) {
+      const defBranch = branchesList.find(b => b.name && b.name.toLowerCase().includes('pulikkal') && !b.name.toLowerCase().includes('kick') && !b.name.toLowerCase().includes('ledies'));
+      if (defBranch) targetBranch = defBranch.name;
     }
     const shifts = getDynamicShiftOptions(targetBranch, progName, branchesList);
     setFormData(prev => ({
@@ -226,6 +241,11 @@ export default function AdmissionRegistration() {
       const applicationId = `APP-${Date.now()}`;
       const tempAdmNo = `BAMA-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
+      const matchedBranchObj = branchesList.find(b =>
+        String(b.name || '').toLowerCase() === String(formData.branch || '').toLowerCase() ||
+        String(b.id || '') === String(formData.branch || '')
+      );
+
       // 1. Create Lead in bama_admission_inquiries
       const newInquiry = {
         id: applicationId,
@@ -243,8 +263,9 @@ export default function AdmissionRegistration() {
         phone: rawPhone,
         whatsapp: formData.whatsapp || rawPhone,
         address: cleanAddress,
-        branch: formData.branch,
-        branch_name: formData.branch,
+        branch: matchedBranchObj ? matchedBranchObj.name : formData.branch,
+        branch_id: matchedBranchObj ? matchedBranchObj.id : null,
+        branch_name: matchedBranchObj ? matchedBranchObj.name : formData.branch,
         program: formData.program,
         shift: formData.shift,
         billing_plan: bPlan,
@@ -580,9 +601,13 @@ export default function AdmissionRegistration() {
                   onChange={(e) => setFormData({ ...formData, shift: e.target.value })}
                   className="w-full bg-black/60 border border-white/15 rounded-xl px-3.5 py-2.5 text-white font-bold focus:border-red-500 focus:outline-none cursor-pointer"
                 >
-                  {getDynamicShiftOptions(formData.branch, formData.program, branchesList).map(s => (
-                    <option key={s} value={s} className="bg-gray-900 text-white">{s}</option>
-                  ))}
+                  {(() => {
+                    const opts = getDynamicShiftOptions(formData.branch, formData.program, branchesList);
+                    const finalOpts = (formData.shift && !opts.includes(formData.shift)) ? [formData.shift, ...opts] : opts;
+                    return finalOpts.map(s => (
+                      <option key={s} value={s} className="bg-gray-900 text-white">{s}</option>
+                    ));
+                  })()}
                 </select>
               </div>
 

@@ -27,7 +27,7 @@ export const SUPABASE_CONFIG = {
 };
 
 // Automatic one-time cache purge for clean roster deduplication & branch sync
-export const BAMA_DATA_VERSION = 'v21_hasna_kb_cache_refresh';
+export const BAMA_DATA_VERSION = 'v22_admission_add_approval_branch_program_lock';
 if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
   try {
     if (localStorage.getItem('bama_data_version') !== BAMA_DATA_VERSION) {
@@ -4212,24 +4212,7 @@ export const saveAdmissionInquiryBackend = async (inquiry) => {
 
 export const saveAdmissionInquiriesListBackend = async (inquiriesList) => {
   if (!Array.isArray(inquiriesList)) return false;
-  try {
-    const existingRes = await fetch(`https://bama-club-backend.fly.dev/api/cms-config/?_t=${Date.now()}`, {
-      headers: { 'Accept': 'application/json' },
-      cache: 'no-store'
-    });
-    const json = existingRes.ok ? await existingRes.json() : {};
-    const baseConfig = (json && typeof json === 'object' && json.data) ? json.data : (json || {});
-    const updatedData = { ...baseConfig, admission_inquiries: inquiriesList };
-    const res = await fetch('https://bama-club-backend.fly.dev/api/cms-config/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify(updatedData)
-    });
-    return res.ok;
-  } catch (e) {
-    console.error('Failed to sync admission inquiries to backend cms-config:', e);
-    return false;
-  }
+  return mergeCmsConfigBackend({ admission_inquiries: inquiriesList });
 };
 
 export const fetchAdmissionInquiriesBackend = async () => {

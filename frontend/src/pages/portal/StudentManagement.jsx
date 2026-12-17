@@ -7,7 +7,7 @@ import {
   AlertTriangle, RefreshCw, Scissors, Sparkles, Settings, ZoomIn, Move, Send, Copy, CheckCircle2,
   DollarSign, AlertCircle, Clock, Printer, Briefcase, Heart, Droplet, User, Download, Loader2, FileSpreadsheet, Building2
 } from 'lucide-react';
-import { fetchStudents, invalidateStudentsCache, getStoredStudents, createStudent, updateStudent, deleteStudent, saveStoredStudents, getGlobalFeeSettings, saveGlobalFeeSettings, saveFeeSettingsBackend, fetchFeeSettings, isMonthOnOrAfterEffective, fetchBranches, fetchTrainingSchedules, getApplicableFees, promoteStudent, openWhatsApp, resolveStudentWhatsAppRecipient, getPreferredWhatsAppChannel, setPreferredWhatsAppChannel, getCoveredMonthsFromDate, saveFeePaymentBackend, exportCadetsBackupJSON, getStandardBranchName, updateBranchFeeSettings, getBranchFeeSettings, fetchAdmissionInquiriesBackend, saveAdmissionInquiriesListBackend } from '../../services/api';
+import { fetchStudents, invalidateStudentsCache, getStoredStudents, createStudent, updateStudent, deleteStudent, saveStoredStudents, getGlobalFeeSettings, saveGlobalFeeSettings, saveFeeSettingsBackend, fetchFeeSettings, isMonthOnOrAfterEffective, fetchBranches, fetchTrainingSchedules, getApplicableFees, promoteStudent, openWhatsApp, resolveStudentWhatsAppRecipient, getPreferredWhatsAppChannel, setPreferredWhatsAppChannel, getCoveredMonthsFromDate, saveFeePaymentBackend, exportCadetsBackupJSON, getStandardBranchName, resolveAuthoritativeBranchId, updateBranchFeeSettings, getBranchFeeSettings, fetchAdmissionInquiriesBackend, saveAdmissionInquiriesListBackend } from '../../services/api';
 import { BELT_LEVELS, INITIAL_BRANCHES, SHIFT_OPTIONS, getDynamicShiftOptions, PROGRAM_OPTIONS, ACADEMY_PROGRAMS, ACADEMY_INFO, matchesShift } from '../../services/initialData';
 import { useAuth } from '../../context/AuthContext';
 import { BAMA_LOGO_BASE64 } from '../../constants/bamaLogoBase64';
@@ -649,9 +649,18 @@ export default function StudentManagement() {
 
   // Start Sensei Approval for an Online Admission or Web Lead
   const handleStartApproval = (inquiry) => {
-    const isKick = (inquiry.program || '').toLowerCase().includes('kick') || (inquiry.branch || '').toLowerCase().includes('kick');
-    const bFees = getBranchFeeSettings(inquiry.branch, branchesList, inquiry.program);
-    const isSchool = (inquiry.branch || '').toLowerCase().includes('school') || (inquiry.branch || '').toLowerCase().includes('amlp') || (inquiry.branch || '').toLowerCase().includes('gmlp') || (inquiry.branch || '').toLowerCase().includes('ansar');
+    const brLow = String(inquiry.branch || inquiry.branch_name || '').toLowerCase();
+    const shLow = String(inquiry.shift || '').toLowerCase();
+    const prLow = String(inquiry.program || '').toLowerCase();
+    const isKick = prLow.includes('kick') || brLow.includes('kick') || shLow.includes('kick');
+    const isFitness = prLow.includes('fit') || brLow.includes('ledies') || brLow.includes('ladies') || brLow.includes('fittnaes') || shLow.includes('fit');
+    const resolvedProg = isKick
+      ? 'Kick Boxing'
+      : isFitness
+        ? 'Fitness Training'
+        : (inquiry.program || 'Karate (Shotokan)');
+    const bFees = getBranchFeeSettings(inquiry.branch, branchesList, resolvedProg);
+    const isSchool = bFees.billingMode === 'TERM_ONLY' || ['school', 'amlp', 'gmlp', 'ansar', 'btamup', 'btmamup', 'gmup', 'koonol', 'neerad', 'kanjiraparaba', 'pengad', 'chanda', 'ganapath'].some(k => brLow.includes(k));
     const admFee = inquiry.admission_fee || inquiry.admissionFee || bFees.admissionFee || (isKick ? 1500 : 1000);
     const monFee = inquiry.fee_amount || inquiry.feeAmount || (isSchool ? (bFees.schoolBatchFee || 500) : (bFees.monthlyFee || (isKick ? 1000 : 500)));
 
@@ -672,8 +681,9 @@ export default function StudentManagement() {
       bloodGroup: inquiry.blood_group || inquiry.bloodGroup || 'O+',
       address: inquiry.address || '',
       branch: inquiry.branch || (isKick ? 'KICK BOXING PULIKKAL' : 'Pulikkal Branch (Head Office)'),
+      branch_id: inquiry.branch_id || null,
       shift: inquiry.shift || (isKick ? 'KICK BOXING PULIKKAL (Wed, Sat: 7:00 PM - 8:30 PM)' : 'Evening Batch (5:00 PM - 7:00 PM)'),
-      program: isKick ? 'Kick Boxing' : (inquiry.program || 'Karate (Shotokan)'),
+      program: resolvedProg,
       photo: inquiry.photo || '',
       admissionNo: defaultAdmNo,
       // Sensei Cash Decisions
@@ -729,13 +739,24 @@ export default function StudentManagement() {
 
     const rawBranchInput = approvalData.branch || 'Pulikkal Branch (Head Office)';
     const matchedB = branchesList.find(b => 
+      (approvalData.branch_id && String(b.id) === String(approvalData.branch_id)) ||
       String(b.id) === String(approvalData.branch) ||
       String(b.name).toLowerCase() === String(rawBranchInput).toLowerCase()
     );
-    const branchTargetName = matchedB ? matchedB.name : rawBranchInput;
-    const branchTargetId = matchedB ? matchedB.id : branchTargetName;
+    const branchTargetName = matchedB ? matchedB.name : getStandardBranchName(rawBranchInput, branchesList);
+    const branchTargetId = matchedB ? matchedB.id : resolveAuthoritativeBranchId(approvalData.branch_id || branchTargetName);
 
-    const isSchool = branchTargetName.toLowerCase().includes('school') || branchTargetName.toLowerCase().includes('amlp') || branchTargetName.toLowerCase().includes('gmlp') || branchTargetName.toLowerCase().includes('ansar');
+    const brLow = branchTargetName.toLowerCase();
+    const shLow = String(approvalData.shift || '').toLowerCase();
+    const finalProg = (brLow.includes('kick') || shLow.includes('kick') || String(approvalData.program || '').toLowerCase().includes('kick'))
+      ? 'Kick Boxing'
+      : (brLow.includes('ledies') || brLow.includes('ladies') || brLow.includes('fittnaes'))
+        ? 'Fitness Training'
+        : (approvalData.program || 'Karate (Shotokan)');
+    const finalBelt = finalProg.toLowerCase().includes('karate') ? 'White Belt' : finalProg;
+
+    const approvalFeeInfo = getBranchFeeSettings(branchTargetName, branchesList, finalProg);
+    const isSchool = approvalFeeInfo.billingMode === 'TERM_ONLY' || ['school', 'amlp', 'gmlp', 'ansar', 'btamup', 'btmamup', 'gmup', 'koonol', 'neerad', 'kanjiraparaba', 'pengad', 'chanda', 'ganapath'].some(k => brLow.includes(k));
     const feeFreq = isSchool ? 'QUARTERLY' : 'MONTHLY';
     const coveredMonths = monFeePaid >= monFee ? getCoveredMonthsFromDate(approvalData.joiningDate, feeFreq) : [];
 
@@ -758,11 +779,11 @@ export default function StudentManagement() {
       branchName: branchTargetName,
       dojo_branch: branchTargetName,
       shift: approvalData.shift,
-      program: approvalData.program,
-      course: approvalData.program,
-      discipline: approvalData.program,
-      currentBelt: approvalData.program.toLowerCase().includes('karate') ? 'White Belt' : approvalData.program,
-      current_belt: approvalData.program.toLowerCase().includes('karate') ? 'White Belt' : approvalData.program,
+      program: finalProg,
+      course: finalProg,
+      discipline: finalProg,
+      currentBelt: finalBelt,
+      current_belt: finalBelt,
       photo: approvalData.photo || '/assets/prog_adults.jpg',
       admissionNo: approvalData.admissionNo,
       admission_no: approvalData.admissionNo,
@@ -935,17 +956,22 @@ export default function StudentManagement() {
       String(b.code).toLowerCase() === String(rawBranchInput).toLowerCase()
     );
 
-    const branchTargetName = matchedB ? matchedB.name : (formData.branch_name || formData.branch || 'Pulikkal Branch (Head Office)');
-    const branchTargetId = matchedB ? matchedB.id : (formData.branch_id || branchTargetName);
+    const branchTargetName = matchedB ? matchedB.name : getStandardBranchName(rawBranchInput, branchesList);
+    const branchTargetId = matchedB ? matchedB.id : resolveAuthoritativeBranchId(formData.branch_id || branchTargetName);
 
     const feeFreq = formData.feeFrequency || 'MONTHLY';
     const coveredPaidMonths = monthlyFeePaidAmt >= monthlyFeeAmt 
       ? getCoveredMonthsFromDate(formData.joiningDate, feeFreq) 
       : [];
 
-    const selProg = formData.program || 'Karate (Shotokan)';
+    const brAddLow = branchTargetName.toLowerCase();
+    const selProg = brAddLow.includes('kick')
+      ? 'Kick Boxing'
+      : (brAddLow.includes('ledies') || brAddLow.includes('ladies') || brAddLow.includes('fittnaes'))
+        ? 'Fitness Training'
+        : (formData.program || 'Karate (Shotokan)');
     const isKarateProg = selProg.toLowerCase().includes('karate');
-    const selBelt = isKarateProg ? (formData.currentBelt || 'White Belt') : 'No Belt';
+    const selBelt = isKarateProg ? (formData.currentBelt || 'White Belt') : selProg;
 
     const newStudentData = {
       ...formData,
@@ -4329,12 +4355,34 @@ export default function StudentManagement() {
                     onChange={(e) => {
                       const prog = e.target.value;
                       const isKarate = prog === 'Karate (Shotokan)';
-                      const shifts = getDynamicShiftOptions(formData.branch, prog, branchesList);
+                      const isKick = prog.toLowerCase().includes('kick');
+                      const isFit = prog.toLowerCase().includes('fitness') || prog.toLowerCase().includes('ladies');
+                      let targetBranchName = formData.branch_name || formData.branch;
+                      let targetBranchId = formData.branch_id || formData.branch;
+                      if (isKick) {
+                        const kb = branchesList.find(b => String(b.name || '').toLowerCase().includes('kick'));
+                        if (kb) { targetBranchName = kb.name; targetBranchId = kb.id; }
+                      } else if (isFit && String(targetBranchName || '').toLowerCase().includes('pulikkal') && !String(targetBranchName || '').toLowerCase().includes('ledies')) {
+                        const fb = branchesList.find(b => String(b.name || '').toLowerCase().includes('ledies') || String(b.name || '').toLowerCase().includes('ladies') || String(b.name || '').toLowerCase().includes('fittnaes'));
+                        if (fb) { targetBranchName = fb.name; targetBranchId = fb.id; }
+                      }
+                      const shifts = getDynamicShiftOptions(targetBranchName, prog, branchesList);
+                      const feeInfo = getBranchFeeSettings(targetBranchName, branchesList, prog);
+                      const activeFee = feeInfo.billingMode === 'TERM_ONLY' ? (feeInfo.schoolBatchFee || 500) : (feeInfo.monthlyFee || (isKick ? 1000 : 500));
                       setFormData(prev => ({
                         ...prev,
                         program: prog,
+                        branch: targetBranchName,
+                        branch_name: targetBranchName,
+                        branch_id: targetBranchId,
                         currentBelt: isKarate ? (prev.currentBelt === 'No Belt' ? 'White Belt' : prev.currentBelt) : 'No Belt',
-                        shift: shifts.length > 0 ? shifts[0] : prev.shift
+                        shift: shifts.length > 0 ? shifts[0] : prev.shift,
+                        ...(targetBranchName !== prev.branch_name ? {
+                          admissionFee: feeInfo.admissionFee ?? (isKick ? 1500 : 1000),
+                          admissionFeePaidAmount: feeInfo.admissionFee ?? (isKick ? 1500 : 1000),
+                          feeAmount: activeFee,
+                          initialPaidAmount: activeFee
+                        } : {})
                       }));
                     }}
                     className="w-full bg-red-50/60 border border-red-200 rounded-xl px-3 py-2.5 text-gray-900 font-bold text-xs focus:bg-white focus:outline-none focus:border-red-500 cursor-pointer transition"
@@ -4356,8 +4404,8 @@ export default function StudentManagement() {
                       {BELT_LEVELS.map(b => (
                         <option key={b.name} value={b.name}>{b.name}</option>
                       ))}
-                      {editingStudent.currentBelt && !BELT_LEVELS.some(b => b.name === editingStudent.currentBelt) && (
-                        <option value={editingStudent.currentBelt}>{editingStudent.currentBelt}</option>
+                      {formData.currentBelt && !BELT_LEVELS.some(b => b.name === formData.currentBelt) && (
+                        <option value={formData.currentBelt}>{formData.currentBelt}</option>
                       )}
                     </select>
                   </div>
@@ -4464,11 +4512,24 @@ export default function StudentManagement() {
                     );
                     const bId = matchedB?.id || selVal;
                     const bName = matchedB?.name || selVal;
-                    const branchShifts = getDynamicShiftOptions(bName, formData.program || 'Karate (Shotokan)', branchesList);
+                    const bLow = String(bName || '').toLowerCase();
+                    let nextProg = formData.program || 'Karate (Shotokan)';
+                    let nextBelt = formData.currentBelt || 'White Belt';
+                    if (bLow.includes('kick')) {
+                      nextProg = 'Kick Boxing';
+                      nextBelt = 'No Belt';
+                    } else if (bLow.includes('ledies') || bLow.includes('ladies') || bLow.includes('fittnaes')) {
+                      nextProg = 'Fitness Training';
+                      nextBelt = 'No Belt';
+                    } else if (nextProg === 'Kick Boxing' || nextProg === 'Fitness Training') {
+                      nextProg = 'Karate (Shotokan)';
+                      nextBelt = 'White Belt';
+                    }
+                    const branchShifts = getDynamicShiftOptions(bName, nextProg, branchesList);
                     const defaultShift = branchShifts.length > 0 ? branchShifts[0] : 'Evening Batch (5:00 PM - 7:00 PM)';
                     
-                    const feeInfo = getBranchFeeSettings(bName, branchesList);
-                    const isSchool = bName.toLowerCase().includes('school') || bName.toLowerCase().includes('amlp') || bName.toLowerCase().includes('gmlp') || bName.toLowerCase().includes('ansar') || bName.toLowerCase().includes('btamup');
+                    const feeInfo = getBranchFeeSettings(bName, branchesList, nextProg);
+                    const isSchool = feeInfo.billingMode === 'TERM_ONLY' || ['school', 'amlp', 'gmlp', 'ansar', 'btamup', 'btmamup', 'gmup', 'koonol', 'neerad', 'kanjiraparaba', 'pengad', 'chanda', 'ganapath'].some(k => bLow.includes(k));
                     const bPlan = isSchool ? 'SCHOOL_BATCH' : 'REGULAR';
                     const activeFee = bPlan === 'SCHOOL_BATCH' ? (feeInfo.schoolBatchFee || 500) : (feeInfo.monthlyFee || 500);
 
@@ -4477,6 +4538,8 @@ export default function StudentManagement() {
                       branch: bName,
                       branch_id: bId,
                       branch_name: bName,
+                      program: nextProg,
+                      currentBelt: nextBelt,
                       shift: defaultShift,
                       billingPlan: bPlan,
                       billing_plan: bPlan,
@@ -4513,9 +4576,13 @@ export default function StudentManagement() {
                   {!formData.branch && !formData.branch_name ? (
                     <option value="">-- Select Dojo Branch First --</option>
                   ) : (
-                    getDynamicShiftOptions(formData.branch_name || formData.branch, formData.program, branchesList).map(s => (
-                      <option key={s} value={s}>{s}</option>
-                    ))
+                    (() => {
+                      const opts = getDynamicShiftOptions(formData.branch_name || formData.branch, formData.program, branchesList);
+                      const finalOpts = (formData.shift && !opts.includes(formData.shift)) ? [formData.shift, ...opts] : opts;
+                      return finalOpts.map(s => (
+                        <option key={s} value={s}>{s}</option>
+                      ));
+                    })()
                   )}
                 </select>
               </div>
