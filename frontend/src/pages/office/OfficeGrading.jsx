@@ -678,16 +678,24 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
       let nextUrl = `${API_ROOT}/grading-registrations/?page_size=1000&limit=1000`;
 
       while (nextUrl) {
-        const res = await fetch(nextUrl, { cache: 'no-store' });
-        if (!res.ok) break;
-        const data = await res.json();
-        if (Array.isArray(data)) {
-          allResults = data;
-          break;
-        } else if (data && data.results) {
-          allResults = allResults.concat(data.results);
-          nextUrl = data.next;
-        } else {
+        if (nextUrl.startsWith('http://') && !nextUrl.includes('localhost') && !nextUrl.includes('127.0.0.1')) {
+          nextUrl = nextUrl.replace('http://', 'https://');
+        }
+        try {
+          const res = await fetch(nextUrl, { cache: 'no-store' });
+          if (!res.ok) break;
+          const data = await res.json();
+          if (Array.isArray(data)) {
+            allResults = data;
+            break;
+          } else if (data && Array.isArray(data.results)) {
+            allResults = allResults.concat(data.results);
+            nextUrl = data.next || null;
+          } else {
+            break;
+          }
+        } catch (pageErr) {
+          console.warn('Error fetching grading registrations page:', nextUrl, pageErr);
           break;
         }
       }
@@ -707,10 +715,25 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
 
   const fetchExamSchedulesList = async () => {
     try {
-      const res = await fetch(`${API_ROOT}/exam-schedules/?_t=${Date.now()}`, { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = await res.json();
-      const items = Array.isArray(data) ? data : (data?.results || []);
+      let items = [];
+      let nextUrl = `${API_ROOT}/exam-schedules/?_t=${Date.now()}&page_size=100`;
+      while (nextUrl) {
+        if (nextUrl.startsWith('http://') && !nextUrl.includes('localhost') && !nextUrl.includes('127.0.0.1')) {
+          nextUrl = nextUrl.replace('http://', 'https://');
+        }
+        const res = await fetch(nextUrl, { cache: 'no-store' });
+        if (!res.ok) break;
+        const data = await res.json();
+        if (Array.isArray(data)) {
+          items = data;
+          break;
+        } else if (data && Array.isArray(data.results)) {
+          items = items.concat(data.results);
+          nextUrl = data.next || null;
+        } else {
+          break;
+        }
+      }
       setExamSchedulesList(items);
     } catch (err) {
       console.error('Failed to fetch exam schedules:', err);
@@ -883,6 +906,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
   const isRegArchived = (r) => {
     const regSt = String(r?.registration_status || '').trim().toLowerCase();
     if (regSt === 'archived') return true;
+    if (regSt === 'submitted') return false;
     const schedSt = String(r?.exam_schedule_detail?.status || '').trim().toLowerCase();
     return schedSt === 'completed' || schedSt === 'closed';
   };
@@ -998,10 +1022,17 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
 
       const candPhoto = r.photo || r.photoUrl || r.avatar || r.profile_photo || r.image || r.img || candidateStudent?.photo || candidateStudent?.avatar || candidateStudent?.photoUrl || candidateStudent?.profile_photo || candidateStudent?.image || candidateStudent?.img;
 
+      const resolvedBranchName =
+        r.branch_name ||
+        candidateStudent?.branch_name ||
+        r.student_detail?.branch_name ||
+        'Pulikkal Branch (Head Office)';
+
       return {
         ...r,
         is_submitted: true,
         student_db_id: r.student || candidateStudent?.id,
+        branch_name: resolvedBranchName,
         current_belt: submittedCurrentBelt,
         target_belt: submittedTargetBelt,
         form_type: dynamicFormType,
@@ -1095,16 +1126,32 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
     });
 
     // Deduplicate candidate roster strictly by unique student identity (Admission No takes precedence)
+    // In combined history views (ALL / ARCHIVED), preserve entries across distinct exam schedules.
     const uniqueCandidatesMap = new Map();
+    const keepBatchScope = filterExamSchedule === 'ALL' || filterExamSchedule === 'ARCHIVED';
     list.forEach(c => {
-      const key = String(c.admission_no || c.student_db_id || c.student || c.student_name || c.id).toLowerCase().trim();
+      const baseKey = String(c.admission_no || c.student_db_id || c.student || c.student_name || c.id).toLowerCase().trim();
+      const key = (keepBatchScope && !c.isAcademyCadet && c.exam_schedule)
+        ? `${c.exam_schedule}::${baseKey}`
+        : baseKey;
       if (!uniqueCandidatesMap.has(key)) {
         uniqueCandidatesMap.set(key, c);
       } else {
         const existing = uniqueCandidatesMap.get(key);
-        // Prefer official backend registration over cadet- placeholder ID!
-        if (String(existing.id).startsWith('cadet-') && !String(c.id).startsWith('cadet-')) {
+        // Prefer official backend registration over cadet- placeholder ID, and prefer Passed/Paid or newer submission
+        const existingIsCadet = String(existing.id).startsWith('cadet-');
+        const currIsCadet = String(c.id).startsWith('cadet-');
+        if (existingIsCadet && !currIsCadet) {
           uniqueCandidatesMap.set(key, c);
+        } else if (!existingIsCadet && !currIsCadet) {
+          const score = (x) =>
+            (String(x.exam_status || '').toLowerCase() === 'passed' ? 4 : 0) +
+            (String(x.payment_status || '').toLowerCase().includes('paid') ? 2 : 0);
+          const sExist = score(existing);
+          const sCurr = score(c);
+          if (sCurr > sExist || (sCurr === sExist && String(c.created_at || '') > String(existing.created_at || ''))) {
+            uniqueCandidatesMap.set(key, c);
+          }
         }
       }
     });
@@ -1296,8 +1343,9 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
 
     const matchesSearch = matchStudentSearch(r, searchTerm);
 
-    const activeBranchName = activeBranch || localStorage.getItem('bama_active_branch') || 'ALL';
-    const effectiveScope = (filterBranch !== 'ALL' ? filterBranch : (activeBranchName && !activeBranchName.toLowerCase().includes('all') ? activeBranchName : 'ALL')).toLowerCase();
+    // Only apply branch filter when explicitly selected in the Belt Grading branch dropdown;
+    // never let a stale portal header branch silently hide candidates when "All Branches" is chosen.
+    const effectiveScope = String(filterBranch || 'ALL').toLowerCase().trim();
 
     let matchesBranch = true;
     if (effectiveScope && !effectiveScope.includes('all')) {
@@ -1683,19 +1731,30 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
             className="px-2.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-gray-800 text-xs focus:border-red-500 focus:outline-none font-medium truncate"
           >
             <option value="ALL">All Branches</option>
-            {branchesList.length > 0 ? (
-              branchesList
-                .filter(b => !String(b.name || '').toLowerCase().includes('kick') && !String(b.name || '').toLowerCase().includes('ledies') && !String(b.name || '').toLowerCase().includes('ladies'))
-                .map(b => (
-                  <option key={b.id || b.name} value={b.name}>{b.name}</option>
-                ))
-            ) : (
-              <>
-                <option value="Pulikkal Branch (Head Office)">Pulikkal Dojo</option>
-                <option value="Chungam Branch">Chungam Dojo</option>
-                <option value="Feroke Branch">Feroke Dojo</option>
-              </>
-            )}
+            {(() => {
+              const branchNames = new Set();
+              (branchesList.length > 0 ? branchesList : [
+                { name: 'Pulikkal Branch (Head Office)' },
+                { name: 'Chungam Branch' },
+                { name: 'Feroke Branch' }
+              ]).forEach(b => {
+                const n = String(b?.name || '').trim();
+                const nl = n.toLowerCase();
+                if (n && !nl.includes('kick') && !nl.includes('ledies') && !nl.includes('ladies') && !nl.includes('fittnaes')) {
+                  branchNames.add(n);
+                }
+              });
+              combinedCandidates.forEach(c => {
+                const n = String(c?.branch_name || '').trim();
+                const nl = n.toLowerCase();
+                if (n && !nl.includes('kick') && !nl.includes('ledies') && !nl.includes('ladies') && !nl.includes('fittnaes')) {
+                  branchNames.add(n);
+                }
+              });
+              return Array.from(branchNames).map(name => (
+                <option key={name} value={name}>{name}</option>
+              ));
+            })()}
           </select>
 
           <select
@@ -1818,6 +1877,29 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
           </button>
         </div>
       </div>
+
+      {/* Active Result Count & Reset Filters Strip */}
+      {(filterBranch !== 'ALL' || filterBelt !== 'ALL' || filterPayment !== 'ALL' || filterFormType !== 'ALL' || searchTerm.trim() !== '') && (
+        <div className="bg-amber-50 border border-amber-200 px-3.5 py-2 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-bold text-amber-900">
+            Showing <span className="font-black text-red-700">{filteredRegs.length}</span> of{' '}
+            <span className="font-black">{filterSource === 'SUBMITTED_ONLY' ? submittedCandidatesCount : combinedCandidates.length}</span> candidates (filters active)
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setFilterBranch('ALL');
+              setFilterBelt('ALL');
+              setFilterPayment('ALL');
+              setFilterFormType('ALL');
+              setSearchTerm('');
+            }}
+            className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-black text-[11px] transition cursor-pointer"
+          >
+            Reset Filters (Show All)
+          </button>
+        </div>
+      )}
 
       {/* Floating Bulk Action Bar for Selected Candidates */}
       {selectedCandidateIds.length > 0 && (
