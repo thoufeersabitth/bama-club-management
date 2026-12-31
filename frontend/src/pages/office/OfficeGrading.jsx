@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Award, Shield, Search, Filter, Printer, CheckCircle2, AlertCircle,
   Check, X, RefreshCw, UserCheck, CreditCard, FileText, ExternalLink,
-  Share2, Copy, Send, QrCode, Trash2, Trophy, Receipt, Calendar, Clock, Settings, MapPin, Archive } from 'lucide-react';
+  Share2, Copy, Send, QrCode, Trash2, Trophy, Receipt, Calendar, Clock, Settings, MapPin, Archive, Download, ArrowLeft } from 'lucide-react';
 import GradingFormPrint from '../../components/grading/GradingFormPrint';
 import ExamFeeReceipt from '../../components/grading/ExamFeeReceipt';
 import { BamaPrintPortal, triggerBamaPrint } from '../../utils/bamaPrint';
@@ -132,13 +132,20 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
   const [students, setStudents] = useState([]);
   const [branchesList, setBranchesList] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [filterBranch, setFilterBranch] = useState('ALL');
-  const [filterFormType, setFilterFormType] = useState('ALL'); // 'ALL' | 'JKK_WHITE_TO_BROWN_4' | 'JKK_BROWN' | 'JAPAN_DIRECT_BLACK_BELT'
-  const [filterBelt, setFilterBelt] = useState('ALL');
-  const [filterPayment, setFilterPayment] = useState('ALL');
-  const [filterSource, setFilterSource] = useState('ALL'); // Default: All Cadets Visible
-  const [filterExamSchedule, setFilterExamSchedule] = useState('ACTIVE');
+  const initialFilterState = (() => {
+    try {
+      const saved = sessionStorage.getItem('bama_office_grading_filters_v1');
+      if (saved) return JSON.parse(saved) || {};
+    } catch (e) {}
+    return {};
+  })();
+  const [searchTerm, setSearchTerm] = useState(() => initialFilterState.searchTerm || '');
+  const [filterBranch, setFilterBranch] = useState(() => initialFilterState.filterBranch || 'ALL');
+  const [filterFormType, setFilterFormType] = useState(() => initialFilterState.filterFormType || 'ALL'); // 'ALL' | 'JKK_WHITE_TO_BROWN_4' | 'JKK_BROWN' | 'JAPAN_DIRECT_BLACK_BELT'
+  const [filterBelt, setFilterBelt] = useState(() => initialFilterState.filterBelt || 'ALL');
+  const [filterPayment, setFilterPayment] = useState(() => initialFilterState.filterPayment || 'ALL');
+  const [filterSource, setFilterSource] = useState(() => initialFilterState.filterSource || 'ALL'); // Default: All Cadets Visible
+  const [filterExamSchedule, setFilterExamSchedule] = useState(() => initialFilterState.filterExamSchedule || 'ACTIVE');
   const [examSchedulesList, setExamSchedulesList] = useState([]);
   const [showArchiveBatchModal, setShowArchiveBatchModal] = useState(false);
   const [isArchivingBatch, setIsArchivingBatch] = useState(false);
@@ -384,6 +391,166 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
   const [printModalCandidate, setPrintModalCandidate] = useState(null);
   const [printDocType, setPrintDocType] = useState('FORM'); // 'FORM' | 'RECEIPT'
   const [bulkPrintCandidates, setBulkPrintCandidates] = useState([]);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const printPreviewRef = useRef(null);
+  const printModalOpenRef = useRef(false);
+  const viewFormOpenRef = useRef(false);
+  const skipNextPopRef = useRef(false);
+
+  useEffect(() => {
+    printModalOpenRef.current = Boolean(printModalCandidate);
+  }, [printModalCandidate]);
+
+  useEffect(() => {
+    viewFormOpenRef.current = Boolean(viewFormCandidate);
+  }, [viewFormCandidate]);
+
+  // Persist current grading batch & filters across mobile resume / reload
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('bama_office_grading_filters_v1', JSON.stringify({
+        searchTerm,
+        filterBranch,
+        filterFormType,
+        filterBelt,
+        filterPayment,
+        filterSource,
+        filterExamSchedule
+      }));
+    } catch (e) {}
+  }, [searchTerm, filterBranch, filterFormType, filterBelt, filterPayment, filterSource, filterExamSchedule]);
+
+  // Phone hardware Back button protection: close open Print/Form modal instead of exiting Belt Grading
+  useEffect(() => {
+    const handlePopState = () => {
+      if (skipNextPopRef.current) {
+        skipNextPopRef.current = false;
+        return;
+      }
+      if (printModalOpenRef.current) {
+        setPrintModalCandidate(null);
+        return;
+      }
+      if (viewFormOpenRef.current) {
+        setViewFormCandidate(null);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const openViewFormModal = (candidate) => {
+    try {
+      if (window.history.state?.bamaGradingModal !== 'view') {
+        window.history.pushState({ ...(window.history.state || {}), bamaGradingModal: 'view' }, '');
+      }
+    } catch (e) {}
+    setViewFormCandidate(candidate);
+  };
+
+  const closeViewFormModal = () => {
+    setViewFormCandidate(null);
+    try {
+      if (window.history.state?.bamaGradingModal === 'view') {
+        skipNextPopRef.current = true;
+        window.history.back();
+        setTimeout(() => { skipNextPopRef.current = false; }, 200);
+      }
+    } catch (e) {}
+  };
+
+  const closePrintModal = () => {
+    setPrintModalCandidate(null);
+    try {
+      if (window.history.state?.bamaGradingModal === 'print') {
+        skipNextPopRef.current = true;
+        window.history.back();
+        setTimeout(() => { skipNextPopRef.current = false; }, 200);
+      }
+    } catch (e) {}
+  };
+
+  // Direct 1-Tap PDF Download (prevents mobile print-spooler back-navigation loss)
+  const handleDownloadExamPdf = async () => {
+    if (!printPreviewRef.current || !printModalCandidate || isDownloadingPdf) return;
+    setIsDownloadingPdf(true);
+    try {
+      const html2canvasModule = await import('html2canvas');
+      const html2canvas = html2canvasModule.default || html2canvasModule;
+      const { jsPDF } = await import('jspdf');
+
+      const element = printPreviewRef.current;
+      const images = Array.from(element.getElementsByTagName('img'));
+      await Promise.all(images.map(img => {
+        if (img.complete) return Promise.resolve();
+        return new Promise(res => {
+          img.onload = res;
+          img.onerror = res;
+        });
+      }));
+
+      const canvas = await html2canvas(element, {
+        scale: 2,
+        useCORS: true,
+        allowTaint: false,
+        logging: false,
+        backgroundColor: '#ffffff',
+        windowWidth: 920,
+        onclone: (clonedDoc) => {
+          const target = clonedDoc.querySelector('[data-bama-pdf-capture="true"]');
+          if (target) {
+            target.style.width = '794px';
+            target.style.maxWidth = '794px';
+            target.style.minWidth = '794px';
+          }
+        }
+      });
+
+      const imgData = canvas.toDataURL('image/jpeg', 0.96);
+      const pdf = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4'
+      });
+
+      const pageW = 210;
+      const pageH = 297;
+      const margin = 6;
+      const availW = pageW - margin * 2;
+      const availH = pageH - margin * 2;
+      const ratio = Math.min(availW / canvas.width, availH / canvas.height);
+      const imgW = canvas.width * ratio;
+      const imgH = canvas.height * ratio;
+      const xOffset = (pageW - imgW) / 2;
+
+      pdf.addImage(imgData, 'JPEG', xOffset, margin, imgW, imgH, undefined, 'FAST');
+
+      const safeName = (printModalCandidate.student_name || 'Cadet').replace(/[^a-zA-Z0-9]/g, '_');
+      const safeAdm = (printModalCandidate.admission_no || printModalCandidate.registration_no || 'BAMA').replace(/[^a-zA-Z0-9]/g, '_');
+      const fileName = `BAMA_${printDocType === 'RECEIPT' ? 'Exam_Receipt' : 'Exam_Form'}_${safeName}_${safeAdm}.pdf`;
+
+      try {
+        const blob = pdf.output('blob');
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        setTimeout(() => {
+          if (link.parentNode) document.body.removeChild(link);
+          URL.revokeObjectURL(blobUrl);
+        }, 3000);
+      } catch (blobErr) {
+        pdf.save(fileName);
+      }
+    } catch (err) {
+      console.warn('Direct Exam PDF generation fallback to system print:', err);
+      triggerBamaPrint();
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
 
   // Exam Date, Time & Examiner Customization States (with localStorage sync)
   const [examDate, setExamDate] = useState(() => localStorage.getItem('bama_exam_date') || '28 November 2026 (Saturday)');
@@ -454,6 +621,11 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
   // Open Single Candidate Print & Receipt Center
   const handleOpenPrintModal = (candidate, defaultDocType = 'FORM') => {
     setBulkPrintCandidates([]);
+    try {
+      if (window.history.state?.bamaGradingModal !== 'print') {
+        window.history.pushState({ ...(window.history.state || {}), bamaGradingModal: 'print' }, '');
+      }
+    } catch (e) {}
     setPrintModalCandidate(candidate);
     const isPaid = String(candidate?.payment_status || '').toLowerCase().includes('paid');
     setPrintDocType(defaultDocType === 'RECEIPT' || (isPaid && defaultDocType !== 'FORM') ? 'RECEIPT' : 'FORM');
@@ -659,7 +831,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
       } catch (e) {}
 
       if (viewFormCandidate && (viewFormCandidate.id === candidate.id || viewFormCandidate.registration_no === candidate.registration_no)) {
-        setViewFormCandidate(null);
+        closeViewFormModal();
       }
 
       alert(`✓ Submitted form for ${name} deleted successfully.`);
@@ -2053,7 +2225,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
                 <div className="flex items-center justify-end gap-2 pt-0.5">
                   {(filterSource === 'SUBMITTED_ONLY' || r.is_submitted === true) && (
                     <button
-                      onClick={() => setViewFormCandidate(r)}
+                      onClick={() => openViewFormModal(r)}
                       className="py-2 px-3 bg-gradient-to-r from-red-600 via-amber-600 to-red-700 text-white rounded-xl font-black text-xs shadow-sm transition cursor-pointer flex items-center justify-center gap-1 flex-shrink-0"
                     >
                       <FileText className="w-3.5 h-3.5" />
@@ -2227,7 +2399,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
                         {/* Render VIEW FORM button ONLY when Submitted Forms tab is active or candidate explicitly submitted online! */}
                         {(filterSource === 'SUBMITTED_ONLY' || r.is_submitted === true) && (
                           <button
-                            onClick={() => setViewFormCandidate(r)}
+                            onClick={() => openViewFormModal(r)}
                             className="px-3.5 py-1.5 bg-gradient-to-r from-red-600 via-amber-600 to-red-700 hover:from-red-500 hover:to-amber-500 text-white rounded-xl font-black text-xs shadow-md transition cursor-pointer flex items-center gap-1.5 active:scale-95 whitespace-nowrap"
                             title="View Full Submitted Exam Form & Candidate Profile"
                           >
@@ -2645,7 +2817,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
           <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
             <div className="w-full max-w-3xl bg-white rounded-3xl p-6 sm:p-8 border border-gray-200 space-y-6 shadow-2xl relative max-h-[92vh] overflow-y-auto">
               <button 
-                onClick={() => setViewFormCandidate(null)} 
+                onClick={closeViewFormModal} 
                 className="absolute top-5 right-5 text-gray-400 hover:text-gray-900 bg-gray-100 p-2 rounded-full transition cursor-pointer shadow-xs"
               >
                 <X className="w-5 h-5" />
@@ -2848,7 +3020,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
                     type="button"
                     onClick={() => {
                       const target = viewFormCandidate;
-                      setViewFormCandidate(null);
+                      closeViewFormModal();
                       handleSendPersonalStudentLink(target);
                     }}
                     className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-md transition cursor-pointer flex items-center gap-2"
@@ -2862,7 +3034,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
                       type="button"
                       onClick={() => {
                         const target = viewFormCandidate;
-                        setViewFormCandidate(null);
+                        closeViewFormModal();
                         handlePromoteBelt(target, 'Passed');
                       }}
                       className="px-4 py-2.5 bg-gradient-to-r from-red-600 to-amber-600 hover:from-red-500 hover:to-amber-500 text-white font-black text-xs rounded-xl shadow-md transition cursor-pointer flex items-center gap-2"
@@ -2886,9 +3058,17 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
           <div className="w-full max-w-4xl bg-[#0F111A] text-white rounded-3xl border border-gray-800 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
             
             {/* Modal Top Header Bar */}
-            <div className="px-6 py-4 bg-gradient-to-r from-[#171A29] to-[#0F111A] border-b border-gray-800 flex items-center justify-between gap-4 flex-shrink-0">
-              <div className="space-y-0.5">
-                <div className="flex items-center gap-2">
+            <div className="px-3.5 py-3 sm:px-6 sm:py-4 bg-gradient-to-r from-[#171A29] to-[#0F111A] border-b border-gray-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-4 flex-shrink-0">
+              <div className="space-y-0.5 min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={closePrintModal}
+                    className="sm:hidden px-2.5 py-1 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-100 border border-gray-700 text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back</span>
+                  </button>
                   <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-500/20 text-amber-400 border border-amber-500/30 uppercase tracking-wider">
                     PRINT & RECEIPT CENTER
                   </span>
@@ -2900,13 +3080,13 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
                     {printModalCandidate.payment_status || 'Pending'}
                   </span>
                 </div>
-                <h2 className="text-lg sm:text-xl font-black text-white uppercase tracking-tight flex items-center gap-2">
-                  <span>{printModalCandidate.student_name}</span>
+                <h2 className="text-base sm:text-xl font-black text-white uppercase tracking-tight flex items-center gap-2 flex-wrap">
+                  <span className="truncate">{printModalCandidate.student_name}</span>
                   <span className="text-xs text-gray-400 font-mono font-normal">
                     (Adm: {printModalCandidate.admission_no || printModalCandidate.registration_no || 'BAMA'})
                   </span>
                 </h2>
-                <p className="text-xs text-gray-400">
+                <p className="text-[11px] sm:text-xs text-gray-400 truncate">
                   {printModalCandidate.current_belt || 'White Belt'} ➔ <strong className="text-amber-400">{printModalCandidate.target_belt}</strong> • {printModalCandidate.branch_name} • Fee: ₹{printModalCandidate.exam_fee || 1500}
                 </p>
               </div>
@@ -2915,15 +3095,17 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
                 <button
                   type="button"
                   onClick={handleOpenScheduleSettings}
-                  className="px-3 py-1.5 bg-gray-800 hover:bg-gray-700 text-amber-400 border border-amber-500/30 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                  className="px-2.5 py-1.5 sm:px-3 bg-gray-800 hover:bg-gray-700 text-amber-400 border border-amber-500/30 rounded-xl text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
                 >
                   <Settings className="w-3.5 h-3.5" />
-                  <span>⚙️ Edit Date / Sensei</span>
+                  <span className="hidden sm:inline">⚙️ Edit Date / Sensei</span>
+                  <span className="sm:hidden">Edit Date</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPrintModalCandidate(null)}
+                  onClick={closePrintModal}
                   className="w-9 h-9 rounded-full bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white flex items-center justify-center transition cursor-pointer flex-shrink-0"
+                  title="Close and return to candidate list"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -2961,8 +3143,8 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
                 </button>
               </div>
 
-              {/* Action Buttons: Print & WhatsApp */}
-              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+              {/* Action Buttons: Download PDF, Print & WhatsApp */}
+              <div className="grid grid-cols-3 sm:flex sm:items-center gap-2 w-full sm:w-auto justify-end">
                 <button
                   type="button"
                   onClick={() => {
@@ -3001,7 +3183,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
                       window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
                     }
                   }}
-                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer shadow-sm"
+                  className="px-2.5 sm:px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer shadow-sm"
                   title="Share Receipt or Form to Candidate WhatsApp"
                 >
                   <Send className="w-3.5 h-3.5" />
@@ -3010,18 +3192,38 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
 
                 <button
                   type="button"
-                  onClick={() => triggerBamaPrint()}
-                  className="px-4 py-2 bg-gradient-to-r from-red-600 to-amber-600 hover:from-red-500 hover:to-amber-500 text-white rounded-xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg transition cursor-pointer active:scale-98"
+                  onClick={handleDownloadExamPdf}
+                  disabled={isDownloadingPdf}
+                  className="px-2.5 sm:px-4 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-60 text-white rounded-xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-lg transition cursor-pointer active:scale-98"
+                  title="Save 1-Page PDF directly to phone without leaving page"
                 >
-                  <Printer className="w-4 h-4" />
-                  <span>Print 1-Page PDF</span>
+                  {isDownloadingPdf ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isDownloadingPdf ? 'Saving...' : 'Save PDF'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => triggerBamaPrint()}
+                  className="px-2.5 sm:px-4 py-2 bg-gradient-to-r from-red-600 to-amber-600 hover:from-red-500 hover:to-amber-500 text-white rounded-xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-lg transition cursor-pointer active:scale-98"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Print 1-Page PDF</span>
+                  <span className="sm:hidden">Print</span>
                 </button>
               </div>
             </div>
 
             {/* Document Live Preview Area */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#0a0c14] flex justify-center">
-              <div className="w-full max-w-[210mm] bg-white rounded-lg shadow-2xl overflow-hidden p-2">
+            <div className="flex-1 overflow-y-auto p-3 sm:p-6 bg-[#0a0c14] flex justify-center">
+              <div
+                ref={printPreviewRef}
+                data-bama-pdf-capture="true"
+                className="w-full max-w-[210mm] bg-white rounded-lg shadow-2xl overflow-hidden p-2"
+              >
                 {printDocType === 'RECEIPT' ? (
                   <ExamFeeReceipt reg={printModalCandidate} examinerName={examinerName} examinerTitle={examinerTitle} examDate={examDate} examTime={examTime} examVenue={examVenue} />
                 ) : (
@@ -3031,17 +3233,18 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
             </div>
 
             {/* Modal Bottom Footer */}
-            <div className="px-6 py-3 bg-[#131627] border-t border-gray-800 flex items-center justify-between text-xs text-gray-400 flex-shrink-0">
-              <div className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                <span>Optimized strictly for 1-Page A4 / Letter format. Browser headers/footers removed.</span>
+            <div className="px-4 py-3 sm:px-6 bg-[#131627] border-t border-gray-800 flex items-center justify-between gap-2 text-xs text-gray-400 flex-shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse flex-shrink-0"></span>
+                <span className="truncate">Optimized strictly for 1-Page A4 / Letter format.</span>
               </div>
               <button
                 type="button"
-                onClick={() => setPrintModalCandidate(null)}
-                className="px-4 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg font-bold text-xs transition cursor-pointer"
+                onClick={closePrintModal}
+                className="px-4 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg font-bold text-xs transition cursor-pointer flex items-center gap-1.5 flex-shrink-0"
               >
-                Close
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to List</span>
               </button>
             </div>
 
