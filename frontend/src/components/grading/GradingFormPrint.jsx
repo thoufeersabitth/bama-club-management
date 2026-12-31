@@ -192,7 +192,19 @@ export default function GradingFormPrint({
               <tr>
                 <td className="border border-black p-1 font-bold bg-gray-100">Remarks / Fee Status</td>
                 <td colSpan={3} className="border border-black p-1 font-mono">
-                  Applied Fee: ₹{reg.applied_fee || reg.exam_fee} | Payment: {reg.payment_mode} ({reg.payment_status})
+                  {(() => {
+                    const feeVal = Number(reg.exam_fee || reg.applied_fee || 0);
+                    const isPaid = String(reg.payment_status || '').toLowerCase().includes('paid');
+                    return isPaid ? (
+                      <span>
+                        Exam Fee: <strong>₹{feeVal.toFixed(2)}</strong> | Payment: {reg.payment_mode || 'Cash / UPI'} (<strong className="text-emerald-700">PAID &amp; VERIFIED</strong>)
+                      </span>
+                    ) : (
+                      <span>
+                        Exam Fee: <strong>₹{feeVal.toFixed(2)}</strong> | Status: <strong className="text-red-700">PENDING PAYMENT (₹{feeVal.toFixed(2)} Due)</strong>
+                      </span>
+                    );
+                  })()}
                 </td>
               </tr>
               <tr className="h-10">

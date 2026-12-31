@@ -562,7 +562,8 @@ export default function GradingRegistration() {
       qr_code: `BAMA-EXAM-QR-${regNum}`,
       registration_status: 'Submitted',
       ...(activeExamSchedule?.id ? { exam_schedule: activeExamSchedule.id } : {}),
-      payment_status: String(formData.payment_mode || '').toLowerCase().includes('cash') ? 'PENDING' : 'VERIFIED',
+      applied_fee: formData.exam_fee,
+      payment_status: 'Pending',
       exam_date: new Date().toISOString().split('T')[0]
     };
 
@@ -1337,22 +1338,10 @@ export default function GradingRegistration() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3">
+            <div className="grid grid-cols-1 gap-4 pt-3">
               <div>
                 <label className="block text-[11px] font-bold text-gray-300 uppercase tracking-wider mb-2">Payment Option *</label>
-                <div className="space-y-2">
-                  <label className="flex items-center gap-3 p-3 rounded-xl bg-black/80 border border-gray-800 cursor-pointer hover:border-amber-400 transition">
-                    <input
-                      type="radio"
-                      name="payment_mode"
-                      value="UPI / GPay / PhonePe"
-                      checked={formData.payment_mode === 'UPI / GPay / PhonePe'}
-                      onChange={handleChange}
-                      className="accent-amber-400"
-                    />
-                    <span className="text-xs font-bold text-white">🟢 Online UPI / GPay / PhonePe Transfer</span>
-                  </label>
-
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <label className="flex items-center gap-3 p-3 rounded-xl bg-black/80 border border-gray-800 cursor-pointer hover:border-amber-400 transition">
                     <input
                       type="radio"
@@ -1362,28 +1351,25 @@ export default function GradingRegistration() {
                       onChange={handleChange}
                       className="accent-amber-400"
                     />
-                    <span className="text-xs font-bold text-white">💵 Pay Cash directly at Dojo / School Club</span>
+                    <span className="text-xs font-bold text-white">💵 Pay Cash at Dojo / School Club</span>
+                  </label>
+
+                  <label className="flex items-center gap-3 p-3 rounded-xl bg-black/80 border border-gray-800 cursor-pointer hover:border-amber-400 transition">
+                    <input
+                      type="radio"
+                      name="payment_mode"
+                      value="UPI / GPay / PhonePe"
+                      checked={formData.payment_mode === 'UPI / GPay / PhonePe'}
+                      onChange={handleChange}
+                      className="accent-amber-400"
+                    />
+                    <span className="text-xs font-bold text-white">📱 UPI / GPay / PhonePe (Verify with Sensei)</span>
                   </label>
                 </div>
+                <p className="mt-2.5 text-[11px] text-amber-300/90 font-semibold">
+                  ℹ️ Exam Fee (₹{formData.exam_fee}) will stay marked as <strong className="text-amber-400">Pending</strong> until paid and verified by Sensei (+91 95440 85442).
+                </p>
               </div>
-
-              {formData.payment_mode.includes('UPI') && (
-                <div className="bg-black/90 p-4 rounded-xl border border-amber-500/40 text-center space-y-2">
-                  <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">SCAN TO PAY VIA GPAY / PHONEPE</span>
-                  <div className="w-28 h-28 bg-white p-2 mx-auto rounded-xl shadow-lg border border-amber-400 flex items-center justify-center">
-                    <QrCode className="w-24 h-24 text-black" />
-                  </div>
-                  <p className="text-xs font-mono font-bold text-white">UPI ID: braveacademypkl@gmail.com</p>
-                  <input
-                    type="text"
-                    name="transaction_id"
-                    value={formData.transaction_id}
-                    onChange={handleChange}
-                    placeholder="Enter UPI UTR / Transaction ID after payment..."
-                    className="w-full px-3 py-2 bg-gray-900 border border-gray-800 rounded-lg text-white text-xs font-mono focus:border-amber-400 focus:outline-none"
-                  />
-                </div>
-              )}
             </div>
           </div>
 

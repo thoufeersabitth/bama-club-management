@@ -208,10 +208,10 @@ class GradingRegistrationViewSet(viewsets.ModelViewSet):
         if exam:
             exam_id = str(exam.id)
             data['exam_schedule'] = exam_id
-            if not data.get('applied_fee'):
-                data['applied_fee'] = str(exam.exam_fee)
             if not data.get('exam_fee'):
                 data['exam_fee'] = str(exam.exam_fee)
+            if not data.get('applied_fee'):
+                data['applied_fee'] = data.get('exam_fee') or str(exam.exam_fee)
 
         if not data.get('applied_fee'):
             data['applied_fee'] = data.get('exam_fee', '1000.00')

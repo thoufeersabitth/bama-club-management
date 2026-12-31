@@ -72,8 +72,9 @@ class GradingRegistrationSerializer(serializers.ModelSerializer):
             attrs['form_type'] = get_exam_form_type(target)
         
         exam_sched = attrs.get('exam_schedule')
-        if exam_sched and not attrs.get('applied_fee'):
-            attrs['applied_fee'] = exam_sched.exam_fee
+        if not attrs.get('exam_fee') and exam_sched:
             attrs['exam_fee'] = exam_sched.exam_fee
+        if not attrs.get('applied_fee'):
+            attrs['applied_fee'] = attrs.get('exam_fee') or (exam_sched.exam_fee if exam_sched else 1000)
 
         return attrs

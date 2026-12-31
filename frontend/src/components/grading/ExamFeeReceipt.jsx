@@ -172,8 +172,8 @@ export default function ExamFeeReceipt({
             </td>
           </tr>
           <tr className="bg-gray-50 font-bold">
-            <td className="border border-black p-2 text-right">TOTAL AMOUNT:</td>
-            <td className="border border-black p-2 text-right font-mono text-base font-black text-gray-900">
+            <td className="border border-black p-2 text-right">{isPaid ? 'TOTAL PAID:' : 'TOTAL PENDING DUE:'}</td>
+            <td className={`border border-black p-2 text-right font-mono text-base font-black ${isPaid ? 'text-gray-900' : 'text-red-700'}`}>
               ₹{Number(feeAmount).toFixed(2)}
             </td>
           </tr>
@@ -187,11 +187,11 @@ export default function ExamFeeReceipt({
             <span className="text-xs font-bold text-gray-600">Payment Status:</span>
             {isPaid ? (
               <span className="px-3 py-0.5 bg-emerald-100 text-emerald-800 border-2 border-emerald-700 rounded-md text-xs font-black uppercase tracking-wider inline-flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" /> PAID & VERIFIED
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" /> PAID &amp; VERIFIED
               </span>
             ) : (
               <span className="px-3 py-0.5 bg-amber-100 text-amber-900 border-2 border-amber-700 rounded-md text-xs font-black uppercase tracking-wider">
-                {reg.payment_status || 'PENDING'}
+                PENDING PAYMENT (₹{Number(feeAmount).toFixed(0)} DUE)
               </span>
             )}
           </div>
@@ -201,10 +201,10 @@ export default function ExamFeeReceipt({
           </div>
         </div>
 
-        {/* Official Verified Stamp Graphic */}
-        <div className="border-2 border-dashed border-red-700 text-red-700 px-4 py-1.5 rounded-lg text-center transform -rotate-2">
+        {/* Official Verified / Pending Stamp Graphic */}
+        <div className={`border-2 border-dashed px-4 py-1.5 rounded-lg text-center transform -rotate-2 ${isPaid ? 'border-emerald-700 text-emerald-800' : 'border-red-700 text-red-700'}`}>
           <div className="text-[10px] font-black uppercase tracking-widest">B.A.M.A. KARATE</div>
-          <div className="text-xs font-black uppercase">FEE VERIFIED</div>
+          <div className="text-xs font-black uppercase">{isPaid ? 'FEE VERIFIED' : 'PAYMENT PENDING'}</div>
           <div className="text-[8px] font-bold font-mono">{currentDate}</div>
         </div>
       </div>
