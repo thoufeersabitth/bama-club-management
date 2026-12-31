@@ -128,10 +128,34 @@ export const getNextTargetBelt = (currentBelt) => {
 
 export default function OfficeGrading({ hideDuplicateHeader = false }) {
   const { activeBranch } = useAuth();
-  const [registrations, setRegistrations] = useState([]);
-  const [students, setStudents] = useState([]);
+  const [registrations, setRegistrations] = useState(() => {
+    try {
+      const cached = localStorage.getItem('bama_grading_registrations_cache_v1');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {}
+    return [];
+  });
+  const [students, setStudents] = useState(() => {
+    try {
+      return getStoredStudents() || [];
+    } catch (e) {
+      return [];
+    }
+  });
   const [branchesList, setBranchesList] = useState([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(() => {
+    try {
+      const cached = localStorage.getItem('bama_grading_registrations_cache_v1');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) return false;
+      }
+    } catch (e) {}
+    return true;
+  });
   const initialFilterState = (() => {
     try {
       const saved = sessionStorage.getItem('bama_office_grading_filters_v1');
@@ -146,7 +170,16 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
   const [filterPayment, setFilterPayment] = useState(() => initialFilterState.filterPayment || 'ALL');
   const [filterSource, setFilterSource] = useState(() => initialFilterState.filterSource || 'ALL'); // Default: All Cadets Visible
   const [filterExamSchedule, setFilterExamSchedule] = useState(() => initialFilterState.filterExamSchedule || 'ACTIVE');
-  const [examSchedulesList, setExamSchedulesList] = useState([]);
+  const [examSchedulesList, setExamSchedulesList] = useState(() => {
+    try {
+      const cached = localStorage.getItem('bama_exam_schedules_cache_v1');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {}
+    return [];
+  });
   const [showArchiveBatchModal, setShowArchiveBatchModal] = useState(false);
   const [isArchivingBatch, setIsArchivingBatch] = useState(false);
   const [batchModalForm, setBatchModalForm] = useState({
@@ -841,13 +874,21 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
     }
   };
 
-  // Fetch all exam registrations across all paginated pages
+  // Fetch all exam registrations across all paginated pages (progressive + instant cache)
   const fetchRegistrations = async () => {
-    setIsLoading(true);
+    const hasCached = Array.isArray(registrations) && registrations.length > 0;
+    if (!hasCached) setIsLoading(true);
     try {
       const deletedIds = JSON.parse(localStorage.getItem('bama_deleted_grading_ids') || '[]');
+      const filterNotDeleted = (rows) => rows.filter(r => {
+        const rId = String(r.id || '').trim();
+        const rReg = String(r.registration_no || r.admission_no || '').trim();
+        return !deletedIds.includes(rId) && !deletedIds.includes(rReg);
+      });
+
       let allResults = [];
       let nextUrl = `${API_ROOT}/grading-registrations/?page_size=1000&limit=1000`;
+      let pageNum = 0;
 
       while (nextUrl) {
         if (nextUrl.startsWith('http://') && !nextUrl.includes('localhost') && !nextUrl.includes('127.0.0.1')) {
@@ -859,12 +900,18 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
           const data = await res.json();
           if (Array.isArray(data)) {
             allResults = data;
-            break;
+            nextUrl = null;
           } else if (data && Array.isArray(data.results)) {
             allResults = allResults.concat(data.results);
             nextUrl = data.next || null;
           } else {
             break;
+          }
+          pageNum += 1;
+          // Show Page 1 immediately without blocking on additional pages
+          if (pageNum === 1 && allResults.length > 0 && nextUrl) {
+            setRegistrations(filterNotDeleted(allResults));
+            setIsLoading(false);
           }
         } catch (pageErr) {
           console.warn('Error fetching grading registrations page:', nextUrl, pageErr);
@@ -872,12 +919,13 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
         }
       }
 
-      const filtered = allResults.filter(r => {
-        const rId = String(r.id || '').trim();
-        const rReg = String(r.registration_no || r.admission_no || '').trim();
-        return !deletedIds.includes(rId) && !deletedIds.includes(rReg);
-      });
-      setRegistrations(filtered);
+      const filtered = filterNotDeleted(allResults);
+      if (filtered.length > 0 || pageNum > 0) {
+        setRegistrations(filtered);
+        try {
+          localStorage.setItem('bama_grading_registrations_cache_v1', JSON.stringify(filtered));
+        } catch (e) {}
+      }
     } catch (err) {
       console.error('Failed to fetch grading registrations:', err);
     } finally {
@@ -907,6 +955,9 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
         }
       }
       setExamSchedulesList(items);
+      try {
+        localStorage.setItem('bama_exam_schedules_cache_v1', JSON.stringify(items));
+      } catch (e) {}
     } catch (err) {
       console.error('Failed to fetch exam schedules:', err);
     }
@@ -1032,6 +1083,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
         localStorage.removeItem('bama_online_exam_registrations');
         localStorage.removeItem('bama_grading_candidates');
         localStorage.removeItem('bama_grading_registrations');
+        localStorage.removeItem('bama_grading_registrations_cache_v1');
       } catch (e) {}
 
       await Promise.all([fetchExamSchedulesList(), fetchRegistrations()]);

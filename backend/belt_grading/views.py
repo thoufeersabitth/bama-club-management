@@ -78,7 +78,7 @@ def _normalize_registration_dob(data):
     return None
 
 class BeltGradingViewSet(viewsets.ModelViewSet):
-    queryset = BeltGrading.objects.all().order_by('-exam_date')
+    queryset = BeltGrading.objects.select_related('student', 'student__branch').order_by('-exam_date')
     serializer_class = BeltGradingSerializer
     permission_classes = [permissions.AllowAny]
 
@@ -92,7 +92,9 @@ class BeltGradingViewSet(viewsets.ModelViewSet):
 
 
 class ExamScheduleViewSet(viewsets.ModelViewSet):
-    queryset = ExamSchedule.objects.all().order_by('-exam_date', '-created_at')
+    queryset = ExamSchedule.objects.annotate(
+        registrations_count=models.Count('registrations')
+    ).order_by('-exam_date', '-created_at')
     serializer_class = ExamScheduleSerializer
     permission_classes = [permissions.AllowAny]
 
@@ -130,9 +132,20 @@ class ExamScheduleViewSet(viewsets.ModelViewSet):
 
 
 class GradingRegistrationViewSet(viewsets.ModelViewSet):
-    queryset = GradingRegistration.objects.all().order_by('-created_at')
+    queryset = GradingRegistration.objects.select_related(
+        'student', 'student__branch', 'exam_schedule'
+    ).order_by('-created_at')
     serializer_class = GradingRegistrationSerializer
     permission_classes = [permissions.AllowAny]
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        if getattr(self, 'action', None) == 'list':
+            counts = ExamSchedule.objects.annotate(
+                cnt=models.Count('registrations')
+            ).values_list('id', 'cnt')
+            context['exam_counts_map'] = dict(counts)
+        return context
 
     def get_queryset(self):
         qs = super().get_queryset()

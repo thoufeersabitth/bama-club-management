@@ -46,6 +46,11 @@ class ExamScheduleSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
     def get_total_registered(self, obj):
+        if hasattr(obj, 'registrations_count'):
+            return obj.registrations_count
+        cache_map = self.context.get('exam_counts_map') if isinstance(self.context, dict) else None
+        if cache_map is not None:
+            return cache_map.get(obj.id, 0)
         return obj.registrations.count()
 
     def get_form_type(self, obj):
