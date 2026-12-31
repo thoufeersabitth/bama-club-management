@@ -130,7 +130,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
   const { activeBranch } = useAuth();
   const [registrations, setRegistrations] = useState(() => {
     try {
-      const cached = localStorage.getItem('bama_grading_registrations_cache_v1');
+      const cached = localStorage.getItem('bama_grading_registrations_cache_v2');
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed)) return parsed;
@@ -148,7 +148,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
   const [branchesList, setBranchesList] = useState([]);
   const [isLoading, setIsLoading] = useState(() => {
     try {
-      const cached = localStorage.getItem('bama_grading_registrations_cache_v1');
+      const cached = localStorage.getItem('bama_grading_registrations_cache_v2');
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) return false;
@@ -172,7 +172,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
   const [filterExamSchedule, setFilterExamSchedule] = useState(() => initialFilterState.filterExamSchedule || 'ACTIVE');
   const [examSchedulesList, setExamSchedulesList] = useState(() => {
     try {
-      const cached = localStorage.getItem('bama_exam_schedules_cache_v1');
+      const cached = localStorage.getItem('bama_exam_schedules_cache_v2');
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed)) return parsed;
@@ -676,6 +676,57 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
     triggerBamaPrint(250);
   };
 
+  // Bulk Move Selected Submitted Candidates to Another Exam Batch
+  const handleBulkMoveToBatch = async (targetScheduleId) => {
+    if (!targetScheduleId || !selectedCandidateIds.length) return;
+    const targetSched = (examSchedulesList || []).find(ex => String(ex.id) === String(targetScheduleId));
+    if (!targetSched) return;
+
+    const movable = combinedCandidates.filter(
+      c => selectedCandidateIds.includes(c.id) && c.id && !String(c.id).startsWith('cadet-')
+    );
+    if (!movable.length) {
+      alert('Only submitted exam registrations can be moved between batches.');
+      return;
+    }
+
+    if (!window.confirm(`📦 Move ${movable.length} selected submitted candidate(s) into:\n"${targetSched.exam_name}"?`)) {
+      return;
+    }
+
+    setIsLoading(true);
+    let moved = 0;
+    try {
+      const targetRegStatus = String(targetSched.status || '').toLowerCase() === 'completed' ? 'Archived' : 'Submitted';
+      for (let i = 0; i < movable.length; i += 5) {
+        const chunk = movable.slice(i, i + 5);
+        await Promise.all(
+          chunk.map(async (c) => {
+            try {
+              const res = await fetch(`${API_ROOT}/grading-registrations/${c.id}/`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  exam_schedule: targetSched.id,
+                  registration_status: targetRegStatus
+                })
+              });
+              if (res.ok) moved++;
+            } catch (e) {}
+          })
+        );
+      }
+      await Promise.all([fetchExamSchedulesList(), fetchRegistrations()]);
+      setSelectedCandidateIds([]);
+      alert(`✅ Moved ${moved} candidate(s) into "${targetSched.exam_name}".`);
+    } catch (err) {
+      console.error('Error moving candidates to batch:', err);
+      alert(`⚠️ Failed to move some candidates: ${err.message}`);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   // Bulk Mark Paid Handler (Proper Async Backend Sync)
   const handleBulkMarkPaid = async () => {
     if (!selectedCandidateIds.length) return;
@@ -923,7 +974,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
       if (filtered.length > 0 || pageNum > 0) {
         setRegistrations(filtered);
         try {
-          localStorage.setItem('bama_grading_registrations_cache_v1', JSON.stringify(filtered));
+          localStorage.setItem('bama_grading_registrations_cache_v2', JSON.stringify(filtered));
         } catch (e) {}
       }
     } catch (err) {
@@ -956,7 +1007,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
       }
       setExamSchedulesList(items);
       try {
-        localStorage.setItem('bama_exam_schedules_cache_v1', JSON.stringify(items));
+        localStorage.setItem('bama_exam_schedules_cache_v2', JSON.stringify(items));
       } catch (e) {}
     } catch (err) {
       console.error('Failed to fetch exam schedules:', err);
@@ -1083,7 +1134,7 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
         localStorage.removeItem('bama_online_exam_registrations');
         localStorage.removeItem('bama_grading_candidates');
         localStorage.removeItem('bama_grading_registrations');
-        localStorage.removeItem('bama_grading_registrations_cache_v1');
+        localStorage.removeItem('bama_grading_registrations_cache_v2');
       } catch (e) {}
 
       await Promise.all([fetchExamSchedulesList(), fetchRegistrations()]);
@@ -2173,6 +2224,26 @@ export default function OfficeGrading({ hideDuplicateHeader = false }) {
               <Printer className="w-3.5 h-3.5 text-amber-400" />
               <span>🖨️ PRINT FORMS</span>
             </button>
+
+            {examSchedulesList.length > 0 && (
+              <select
+                defaultValue=""
+                onChange={(e) => {
+                  const val = e.target.value;
+                  e.target.value = '';
+                  if (val) handleBulkMoveToBatch(val);
+                }}
+                className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-600 text-white rounded-xl font-black text-xs shadow transition cursor-pointer border border-indigo-400/50 focus:outline-none"
+                title="Move selected submitted candidates to another exam batch"
+              >
+                <option value="">📦 MOVE TO BATCH...</option>
+                {examSchedulesList.map((ex) => (
+                  <option key={ex.id} value={ex.id} className="bg-gray-900 text-white">
+                    Move ➔ {ex.exam_name}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
       )}
