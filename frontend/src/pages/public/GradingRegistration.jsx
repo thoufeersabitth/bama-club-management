@@ -536,7 +536,12 @@ export default function GradingRegistration() {
       validDob = `${new Date().getFullYear() - ageNum}-01-01`;
     }
 
-    const cleanPhone = String(formData.phone || '').trim() || '+91 95440 85442';
+    const cleanPhoneRaw = String(formData.phone || '').trim() || '+91 95440 85442';
+    const cleanPhoneDigits = cleanPhoneRaw.replace(/\D/g, '');
+    const cleanPhone = cleanPhoneDigits.length >= 10 ? cleanPhoneDigits.slice(-10) : cleanPhoneRaw.slice(0, 20);
+    const rawWa = String(formData.whatsapp || '').trim();
+    const waDigits = rawWa.replace(/\D/g, '');
+    const cleanWhatsapp = waDigits.length >= 10 ? waDigits.slice(-10) : (rawWa ? rawWa.slice(0, 20) : cleanPhone);
     const cleanAddress = String(formData.address || '').trim() || `${formData.branch_name || 'Pulikkal Main Dojo'}, Kerala`;
     const cleanGuardian = String(formData.guardian_name || '').trim() || 'Parent / Guardian';
 
@@ -552,6 +557,7 @@ export default function GradingRegistration() {
       student_name: trimmedName,
       guardian_name: cleanGuardian,
       phone: cleanPhone,
+      whatsapp: cleanWhatsapp,
       address: cleanAddress,
       parent_declaration: true,
       dob: validDob,
@@ -567,46 +573,52 @@ export default function GradingRegistration() {
       exam_date: new Date().toISOString().split('T')[0]
     };
 
-    const localRegistered = {
-      ...submissionPayload,
-      id: `reg-${Date.now()}`
-    };
+    setIsSubmitting(true);
 
-    // 1. Instant 0ms Local Storage Save & Digital Hall Ticket Popup
+    // Save directly to Fly.io PostgreSQL Backend BEFORE confirming registration so zero submissions are lost
+    let createdData = null;
+    let lastErrMsg = '';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch('https://bama-club-backend.fly.dev/api/grading-registrations/', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json'
+          },
+          body: JSON.stringify(submissionPayload)
+        });
+        if (res.ok) {
+          createdData = await res.json();
+          break;
+        }
+        const errText = await res.text().catch(() => '');
+        lastErrMsg = `Server error (${res.status}): ${errText.slice(0, 180) || 'Please check details and try again.'}`;
+        if (res.status >= 400 && res.status < 500) break;
+      } catch (err) {
+        lastErrMsg = 'Network timeout while connecting to B.A.M.A. server. Please check internet and tap Submit again.';
+      }
+      if (attempt === 0) await new Promise(r => setTimeout(r, 800));
+    }
+
+    if (!createdData) {
+      setIsSubmitting(false);
+      setSubmitError(lastErrMsg || 'Could not save registration to server. Please try again.');
+      return;
+    }
+
     try {
       const existing = JSON.parse(localStorage.getItem('bama_online_exam_registrations') || '[]');
-      localStorage.setItem('bama_online_exam_registrations', JSON.stringify([localRegistered, ...existing]));
+      localStorage.setItem('bama_online_exam_registrations', JSON.stringify([createdData, ...existing.filter(x => x.id !== createdData.id)]));
       const existingCandidates = JSON.parse(localStorage.getItem('bama_grading_candidates') || '[]');
-      localStorage.setItem('bama_grading_candidates', JSON.stringify([localRegistered, ...existingCandidates]));
+      localStorage.setItem('bama_grading_candidates', JSON.stringify([createdData, ...existingCandidates.filter(x => x.id !== createdData.id)]));
       window.dispatchEvent(new Event('bama_data_updated'));
       window.dispatchEvent(new Event('bama_cadets_updated'));
     } catch (e) {}
 
-    // INSTANT CONFIRMATION
-    setSubmittedReg(localRegistered);
+    setSubmittedReg(createdData);
     setShowHallTicketModal(true);
     setIsSubmitting(false);
-
-    // 2. Background Asynchronous Sync to Fly.io PostgreSQL Backend
-    fetch('https://bama-club-backend.fly.dev/api/grading-registrations/', {
-      method: 'POST',
-      headers: { 
-        'Content-Type': 'application/json',
-        'Accept': 'application/json'
-      },
-      body: JSON.stringify(submissionPayload)
-    }).then(async (res) => {
-      if (res.ok) {
-        const createdData = await res.json();
-        setSubmittedReg(createdData);
-        try {
-          const ex = JSON.parse(localStorage.getItem('bama_online_exam_registrations') || '[]');
-          localStorage.setItem('bama_online_exam_registrations', JSON.stringify([createdData, ...ex.filter(x => x.id !== localRegistered.id)]));
-        } catch (e) {}
-      }
-    }).catch(err => {
-      console.warn('Background exam registration sync deferred:', err);
-    });
   };
 
   return (

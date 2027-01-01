@@ -703,6 +703,7 @@ export default function StudentManagement() {
 
   // Confirm Sensei Approval & Admit Cadet
   const handleConfirmApproval = async () => {
+    if (isSavingCadet) return;
     if (!approvalData || !approvalData.cadetName || !approvalData.cadetName.trim()) {
       alert('Cadet Name is required!');
       return;
@@ -814,6 +815,7 @@ export default function StudentManagement() {
       source: 'ONLINE_ADMISSION_APPROVED'
     };
 
+    setIsSavingCadet(true);
     try {
       const saved = await createStudent(approvedCadet);
       const finalSaved = { ...approvedCadet, ...(saved || {}) };
@@ -880,13 +882,16 @@ export default function StudentManagement() {
       });
       setApprovingInquiry(null);
     } catch (err) {
-      alert('Error confirming cadet admission. Please try again.');
+      alert(err?.message || 'Error confirming cadet admission. Please verify phone/details and try again.');
+    } finally {
+      setIsSavingCadet(false);
     }
   };
 
   // Submit New Cadet Admission
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isSavingCadet) return;
 
     // 1. Strict Validation on Mandatory Fields
     const trimmedName = (formData.name || '').trim();
@@ -1017,6 +1022,7 @@ export default function StudentManagement() {
       status: 'Active'
     };
 
+    setIsSavingCadet(true);
     try {
       const saved = await createStudent(newStudentData);
       const finalSaved = { ...newStudentData, ...saved, program: selProg, course: selProg, discipline: selProg, currentBelt: selBelt, current_belt: selBelt };
@@ -1082,7 +1088,9 @@ export default function StudentManagement() {
         address: ''
       });
     } catch (err) {
-      alert('Error creating student. Saved locally.');
+      alert(err?.message || 'Error creating student. Please check fields and try again.');
+    } finally {
+      setIsSavingCadet(false);
     }
   };
 
@@ -1727,13 +1735,13 @@ export default function StudentManagement() {
     const stdId = deletingStudent.id;
     const admNo = deletingStudent.admissionNo || deletingStudent.admission_no;
     
-    // 1. Instantly remove from local React UI state & localStorage
-    const updatedList = students.filter(s => 
-      String(s.id).trim() !== String(stdId).trim() && 
-      String(s.admissionNo || '').trim() !== String(stdId).trim() && 
-      String(s.admission_no || '').trim() !== String(stdId).trim() &&
-      (!admNo || (String(s.admissionNo || '').trim() !== String(admNo).trim() && String(s.admission_no || '').trim() !== String(admNo).trim()))
-    );
+    // 1. Instantly remove ONLY this specific record ID from local React UI state & localStorage
+    const updatedList = students.filter(s => {
+      const sId = String(s.id || '').trim();
+      if (stdId) return sId !== String(stdId).trim();
+      const sAdm = String(s.admissionNo || s.admission_no || '').trim();
+      return !admNo || sAdm !== String(admNo).trim();
+    });
     setStudents(updatedList);
     saveStoredStudents(updatedList);
     setDeletingStudent(null);

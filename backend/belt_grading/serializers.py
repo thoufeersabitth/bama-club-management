@@ -65,6 +65,24 @@ class GradingRegistrationSerializer(serializers.ModelSerializer):
         model = GradingRegistration
         fields = '__all__'
 
+    def to_internal_value(self, data):
+        data = data.copy() if hasattr(data, 'copy') else dict(data)
+        for p_field in ('phone', 'whatsapp', 'instructor_reference_phone'):
+            if data.get(p_field):
+                p_str = str(data[p_field]).strip()
+                if len(p_str) > 20:
+                    digits = ''.join(ch for ch in p_str if ch.isdigit())
+                    p_str = digits[-10:] if len(digits) >= 10 else p_str[:20]
+                data[p_field] = p_str[:20]
+        if data.get('student_name'):
+            data['student_name'] = str(data['student_name']).strip()[:255]
+        if data.get('branch_name'):
+            data['branch_name'] = str(data['branch_name']).strip()[:255]
+        for num_field in ('height_cm', 'weight_kg', 'age'):
+            if num_field in data and data[num_field] == '':
+                data[num_field] = None
+        return super().to_internal_value(data)
+
     def validate(self, attrs):
         # Automatically determine form_type based on target_belt or current_belt if not explicit
         target = attrs.get('target_belt') or attrs.get('current_belt')

@@ -1285,7 +1285,11 @@ export const fetchStudents = async (params = {}) => {
   const globalDeletedStudentIds = new Set();
   try {
     const localDeleted = JSON.parse(localStorage.getItem('bama_deleted_student_ids') || '[]');
-    localDeleted.forEach(d => {
+    const cleanedLocalDeleted = localDeleted.filter(d => String(d || '').toLowerCase().trim() !== 'bama-2026-3417');
+    if (cleanedLocalDeleted.length !== localDeleted.length) {
+      localStorage.setItem('bama_deleted_student_ids', JSON.stringify(cleanedLocalDeleted));
+    }
+    cleanedLocalDeleted.forEach(d => {
       if (d) globalDeletedStudentIds.add(String(d).toLowerCase().trim());
     });
   } catch (e) {}
@@ -1502,8 +1506,9 @@ export const createStudent = async (data) => {
     payload.photo = await compressAndUploadCadetPhoto(payload.photo, cleanId);
   }
 
-  // Robust Retry Loop with 15s timeout
+  // Robust Retry Loop with 15s timeout (never swallow HTTP 400 validation errors into fake local save!)
   let serverCadet = null;
+  let validationErrorMsg = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const res = await fetchWithTimeout('https://bama-club-backend.fly.dev/api/students/', {
@@ -1521,6 +1526,16 @@ export const createStudent = async (data) => {
       } else if (res) {
         const errText = await res.text();
         console.warn(`[createStudent] Attempt ${attempt + 1} server returned ${res.status}:`, errText);
+        if (res.status >= 400 && res.status < 500) {
+          try {
+            const parsed = JSON.parse(errText);
+            const firstErr = Object.entries(parsed).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`).join(' | ');
+            validationErrorMsg = firstErr || errText;
+          } catch (e) {
+            validationErrorMsg = errText;
+          }
+          break;
+        }
       }
     } catch (err) {
       console.warn(`[createStudent] Network attempt ${attempt + 1} failed:`, err);
@@ -1530,7 +1545,24 @@ export const createStudent = async (data) => {
     }
   }
 
+  if (validationErrorMsg) {
+    throw new Error(`Could not save cadet: ${validationErrorMsg}`);
+  }
+
   if (serverCadet) {
+    // Clear any stale deletion blacklist entry if this student/admission number was re-added
+    try {
+      const savedDel = JSON.parse(localStorage.getItem('bama_deleted_student_ids') || '[]');
+      const admClean = String(serverCadet.admission_no || payload.admission_no || '').trim().toLowerCase();
+      const idClean = String(serverCadet.id || '').trim().toLowerCase();
+      const cleaned = savedDel.filter(x => {
+        const xl = String(x || '').trim().toLowerCase();
+        return xl !== admClean && xl !== idClean;
+      });
+      if (cleaned.length !== savedDel.length) {
+        localStorage.setItem('bama_deleted_student_ids', JSON.stringify(cleaned));
+      }
+    } catch (e) {}
     const serverBranchName = serverCadet?.branch_name || serverCadet?.branch_detail?.name || branchName;
     const serverBranchId = serverCadet?.branch_id || serverCadet?.branch_detail?.id || serverCadet?.branch || authoritativeBranchId;
     const adm = serverCadet?.admission_no || payload.admission_no;
@@ -1769,11 +1801,12 @@ export const deleteStudent = async (id, admissionNo) => {
   const stdIdStr = String(id || '').trim();
   const admNoStr = String(admissionNo || '').trim();
 
-  // 1. Permanently delete from live PostgreSQL database on Fly.io
-  const idsToDelete = [stdIdStr, admNoStr].filter(Boolean);
-  for (const identifier of idsToDelete) {
+  // 1. Permanently delete ONLY the specific student record from live PostgreSQL database on Fly.io
+  // Never delete by admissionNo when stdIdStr is known, so duplicate cleanup never wipes the kept copy!
+  const targetIdentifier = stdIdStr || admNoStr;
+  if (targetIdentifier) {
     try {
-      await fetch(`https://bama-club-backend.fly.dev/api/students/${encodeURIComponent(identifier)}/`, {
+      await fetch(`https://bama-club-backend.fly.dev/api/students/${encodeURIComponent(targetIdentifier)}/`, {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
@@ -1781,41 +1814,45 @@ export const deleteStudent = async (id, admissionNo) => {
         }
       });
     } catch (err) {
-      console.warn(`Failed to delete student ${identifier} on server:`, err);
+      console.warn(`Failed to delete student ${targetIdentifier} on server:`, err);
     }
   }
 
-  // 2. Track deleted ID in persistent local blacklist
+  // 2. Track ONLY the specific deleted UUID/ID in local blacklist (never blacklist admissionNo when stdIdStr exists!)
   try {
     const deletedIds = JSON.parse(localStorage.getItem('bama_deleted_student_ids') || '[]');
-    if (stdIdStr && !deletedIds.includes(stdIdStr)) deletedIds.push(stdIdStr);
-    if (admNoStr && !deletedIds.includes(admNoStr)) deletedIds.push(admNoStr);
+    if (stdIdStr) {
+      if (!deletedIds.includes(stdIdStr)) deletedIds.push(stdIdStr);
+    } else if (admNoStr && !deletedIds.includes(admNoStr)) {
+      deletedIds.push(admNoStr);
+    }
     localStorage.setItem('bama_deleted_student_ids', JSON.stringify(deletedIds));
   } catch (e) {}
 
-  // 3. Post global tombstone to Fly.io PostgreSQL database so ALL other devices (Phone / Laptop) immediately delete it!
-  try {
-    const tombstonePayload = {
-      title: `DELETED_STUDENT:${admNoStr || stdIdStr}`,
-      content: JSON.stringify({ deleted_id: stdIdStr, deleted_adm: admNoStr, deleted_at: new Date().toISOString() }),
-      category: 'DELETED_STUDENT',
-      is_important: false
-    };
-    await fetch('https://bama-club-backend.fly.dev/api/announcements/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify(tombstonePayload)
-    });
-  } catch (err) {}
+  // 3. Post global tombstone ONLY for the specific UUID (not admissionNo) when a real DB record was deleted
+  if (stdIdStr && !stdIdStr.startsWith('std-') && !stdIdStr.startsWith('temp-')) {
+    try {
+      const tombstonePayload = {
+        title: `DELETED_STUDENT:${stdIdStr}`,
+        content: JSON.stringify({ deleted_id: stdIdStr, deleted_at: new Date().toISOString() }),
+        category: 'DELETED_STUDENT',
+        is_important: false
+      };
+      await fetch('https://bama-club-backend.fly.dev/api/announcements/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify(tombstonePayload)
+      });
+    } catch (err) {}
+  }
 
-  // 4. Remove student from all localStorage caches
+  // 4. Remove ONLY this specific student entry from all localStorage caches
   const currentList = getStoredStudents();
   const filtered = currentList.filter(s => {
     const sId = String(s.id || '').trim();
+    if (stdIdStr) return sId !== stdIdStr;
     const sAdm = String(s.admissionNo || s.admission_no || '').trim();
-    if (stdIdStr && (sId === stdIdStr || sAdm === stdIdStr)) return false;
-    if (admNoStr && (sId === admNoStr || sAdm === admNoStr)) return false;
-    return true;
+    return !admNoStr || sAdm !== admNoStr;
   });
 
   saveStoredStudents(filtered);
