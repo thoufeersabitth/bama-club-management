@@ -265,6 +265,17 @@ export function needsProfileUpdate(student) {
  * Resolves Kerala name nuances (e.g. "Fathima naja. P" vs "Fathima naja. M", dots, initials).
  * Matches by Name, Admission/Register No, Phone/WhatsApp, and Parent/Guardian name.
  */
+// Light consonant/phonetic skeleton for Kerala English spelling variants (e.g., "Isba mariyam" vs "ISBAH MARYAM", "Fiza" vs "Fizza")
+function phoneticKey(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/ph/g, 'f')
+    .replace(/([a-z])\1+/g, '$1')
+    .replace(/(?<=[a-z])h/g, '')
+    .replace(/[aeiouy]+/g, (m, offset) => (offset === 0 ? m[0] : ''));
+}
+
 export function matchStudentSearch(student, rawQuery) {
   if (!rawQuery || typeof rawQuery !== 'string' || !rawQuery.trim()) return true;
   if (!student || typeof student !== 'object') return false;
@@ -287,14 +298,26 @@ export function matchStudentSearch(student, rawQuery) {
   const cleanName = name.replace(/[^a-z0-9]/g, '');
   if (name.includes(q) || (cleanQ.length >= 3 && cleanName.includes(cleanQ))) return true;
 
-  // 4. Multi-word / Initial-tolerant Name Match:
-  // Split query into words. e.g. "Fathima naja. p" -> major words: ["fathima", "naja"] (ignoring 1-letter initials like "p")
+  // 4. Multi-word / Initial-tolerant + Phonetic Name Match:
+  // Split query into words. e.g. "Fathima naja. p" -> major words: ["fathima", "naja"], "Isba mariyam" -> matches "ISBAH MARYAM"
   const queryTokens = q.replace(/[^a-z0-9]/g, ' ').split(/\s+/).filter(Boolean);
   const majorTokens = queryTokens.filter(w => w.length >= 2);
+  const nameWords = name.replace(/[^a-z0-9]/g, ' ').split(/\s+/).filter(Boolean);
+  const namePhonetic = phoneticKey(cleanName);
 
   if (majorTokens.length > 0) {
-    const allMajorTokensMatch = majorTokens.every(t => name.includes(t) || cleanName.includes(t));
+    const allMajorTokensMatch = majorTokens.every(t => {
+      if (name.includes(t) || cleanName.includes(t)) return true;
+      const tPh = phoneticKey(t);
+      return tPh.length >= 3 && (namePhonetic.includes(tPh) || nameWords.some(nw => phoneticKey(nw).startsWith(tPh) || tPh.startsWith(phoneticKey(nw))));
+    });
     if (allMajorTokensMatch) return true;
+  }
+
+  // Combined full-name phonetic check (e.g., "isbamariyam" vs "isbahmaryam")
+  if (cleanQ.length >= 5) {
+    const qPh = phoneticKey(cleanQ);
+    if (qPh.length >= 4 && namePhonetic.includes(qPh)) return true;
   }
 
   // 5. Guardian / Parent Name Match

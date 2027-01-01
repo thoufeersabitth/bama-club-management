@@ -1285,7 +1285,10 @@ export const fetchStudents = async (params = {}) => {
   const globalDeletedStudentIds = new Set();
   try {
     const localDeleted = JSON.parse(localStorage.getItem('bama_deleted_student_ids') || '[]');
-    const cleanedLocalDeleted = localDeleted.filter(d => String(d || '').toLowerCase().trim() !== 'bama-2026-3417');
+    const cleanedLocalDeleted = localDeleted.filter(d => {
+      const s = String(d || '').toLowerCase().trim();
+      return s && !s.startsWith('bama-');
+    });
     if (cleanedLocalDeleted.length !== localDeleted.length) {
       localStorage.setItem('bama_deleted_student_ids', JSON.stringify(cleanedLocalDeleted));
     }
